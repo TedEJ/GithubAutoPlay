@@ -94,6 +94,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/body.txt"
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/files.txt"
+          python3 scripts/check_reviewer.py --body-file "$RUNNER_TEMP/body.txt" --changed-files "$RUNNER_TEMP/files.txt"
 
       - name: Install network-health test dependencies
         working-directory: applications/network-health
@@ -102,6 +105,3 @@ jobs:
       - name: Run network-health tests
         working-directory: applications/network-health
         run: python -m pytest
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git diff --name-only "$BASE_SHA" HEAD > "$RUNNER_TEMP/files.txt"
-          python3 scripts/check_reviewer.py --body-file "$RUNNER_TEMP/body.txt" --changed-files "$RUNNER_TEMP/files.txt"
