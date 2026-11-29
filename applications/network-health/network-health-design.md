@@ -243,7 +243,7 @@ python -m network_health [--skip-bandwidth] [--json] [--save] [--active [--yes]]
 - A fake runner answers the commands; a test fails on any command it does not know. The DNS probe gets a fake socket and clock, the bandwidth test a fake opener and clock. No test opens a network connection or starts a real command, and the tests run on Linux as well.
 - A test checks that passive mode pings only the gateway and the two public targets and sends DNS queries only to the configured resolvers.
 - The tests of `--active` replace the network layer (`netio.NetIO`) with a fake that answers from made-up data and records every call, the ping and ARP table with a stub platform, and the clock with a fake clock. `tests/conftest.py` makes any real socket (`connect`, `sendto`, `create_connection`) fail the test, so a test cannot reach the network by mistake. `test_netio.py` tests the real network layer against fake sockets. Section 13 lists what is checked.
-- Run them with `scripts/check.sh applications/network-health`. CI steps for these tests are a later owner change to `ci.yml`; the privacy guard already runs in `checks` with the tests of `scripts/`.
+- Run them with `scripts/check.sh applications/network-health`. The required check `checks` (`.github/workflows/ci.yml`) runs them on every pull request on Ubuntu with Python 3.12 (steps "Install network-health test dependencies" and "Run network-health tests", added in #154), so a change that breaks a safety rule cannot merge. The privacy guard runs in `checks` with the tests of `scripts/`.
 
 ## 13. Active mode (`--active`, issue #150)
 
