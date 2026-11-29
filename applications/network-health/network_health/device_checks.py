@@ -6,7 +6,7 @@ passive mode. A rule names all devices it applies to; each device also gets
 the rule ids in Device.hazards, which the Devices table of the report shows.
 
 Known file server (for the SMB rule): a device whose kind is "nas". The kind
-comes from the vendor prefix (Synology, QNAP), from the name (nas, diskstation,
+comes from the vendor prefix (Synology, QNAP, Buffalo), from the name (nas, diskstation,
 storage, fileserver ...), from the Server header or from an mDNS service
 type. This computer is not scanned, so its own file sharing is not judged
 here (passive mode reports its listening ports).
