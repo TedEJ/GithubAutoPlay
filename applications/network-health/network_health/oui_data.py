@@ -1015,7 +1015,7 @@ VENDORS = {
         C41CFF CC95D7 D4AB9F E838A0 F04FE0"""),
     'VMware (virtual machine)': ('vm', """
         000569 000C29 001C14 005056"""),
-    'Western Digital': ('nas', """
+    'Western Digital': ('storage', """
         0000C0 0014EE 0090A9 CA083C"""),
     'Wyze': ('camera', """
         2CAA8E 7C78B2 80482C D03F27 F0C88B"""),

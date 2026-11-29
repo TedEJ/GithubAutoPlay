@@ -93,6 +93,7 @@ def test_smb_on_a_device_that_is_not_a_known_file_server_is_warn():
 @pytest.mark.parametrize("fields", [
     {"mac": mac_with_prefix("001132")},                   # vendor: Synology
     {"mac": mac_with_prefix("245EBE")},                   # vendor: QNAP
+    {"mac": mac_with_prefix("000740")},                   # vendor: Buffalo
     {"name": "Example-NAS"},                              # name hint
     {"name": "storage1"},
     {"mdns_services": [], "ssdp_server": "Linux UPnP/1.0 Synology/7.0"},  # Server header
@@ -286,3 +287,21 @@ def test_json_report_holds_the_devices_and_the_scan():
     assert entry["open_ports"] == [23, 80] and "dev.telnet" in entry["hazards"]
     assert entry["services"]["23"]["name"] == "telnet"
     assert "dev.telnet" in parsed["findings"]
+
+
+def test_western_digital_is_not_a_known_file_server_so_smb_is_reported():
+    wd = device(60, ports=[445], mac=mac_with_prefix("0014EE"))   # Western Digital
+    assert wd.vendor == "Western Digital" and wd.kind == "storage"
+    assert not is_known_file_server(wd)
+    assert rule([wd], "dev.smb").status == WARN
+
+
+def test_hp_pcprinter_counts_for_the_admin_page_rule_but_huawei_mobile_does_not():
+    hp = device(61, services={80: http()}, mac=mac_with_prefix("0001E6"))      # HP
+    huawei = device(62, services={80: http()}, mac=mac_with_prefix("001882"))  # Huawei
+    assert (hp.kind, huawei.kind) == ("pcprinter", "mobile")
+    r = rule([hp, huawei], "dev.http_admin")
+    assert r.status == WARN and r.details["devices"] == [private_ip(61)]
+    # A Huawei box that asks for a login is still caught by the login rule.
+    login = device(63, services={80: http(status=401, auth=True)}, mac=mac_with_prefix("001882"))
+    assert private_ip(63) in rule([login], "dev.http_admin").details["devices"]

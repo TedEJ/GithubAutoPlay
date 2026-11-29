@@ -6,6 +6,11 @@ Usage (from applications/network-health):
     python tools/build_oui_data.py local-data/registry-manuf.txt
     python tools/build_oui_data.py path/to/oui.txt --date 2026-11-22
 
+The header of oui_data.py names the date of the registry. Without --date it is
+the modification date of the registry file, which changes when the file is
+copied or downloaded again. Pass --date to make the header (and so the whole
+generated file) reproducible.
+
 Download the registry yourself and keep it in local-data/ (git ignores it; do
 not commit it):
 
@@ -130,7 +135,9 @@ MAPPING: dict[str, tuple[str, list[str]]] = {
     # --- network storage
     "Synology": ("nas", [r"^synology"]),
     "QNAP": ("nas", [r"^qnap"]),
-    "Western Digital": ("nas", [r"^western digital"]),
+    # Not "nas": WD prefixes are also on drives, media players and old network
+    # gear, so SMB on a WD device is reported (design doc 13.5).
+    "Western Digital": ("storage", [r"^western digital"]),
     "Buffalo": ("nas", [r"^buffalo\b"]),
     "Asustor": ("nas", [r"^asustor"]),
     "TerraMaster": ("nas", [r"terramaster"]),
@@ -274,7 +281,8 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path,
                         default=Path(__file__).resolve().parent.parent / "network_health"
                         / "oui_data.py")
-    parser.add_argument("--date", help="date of the registry (default: the file's date)")
+    parser.add_argument("--date", help="date of the registry as YYYY-MM-DD, written to the header. Pass it to make the "
+                        "generated file reproducible (default: the registry file's modification date)")
     args = parser.parse_args(argv)
     text = args.registry.read_text(encoding="utf-8", errors="replace")
     stamp = args.date or datetime.fromtimestamp(args.registry.stat().st_mtime).date().isoformat()

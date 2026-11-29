@@ -367,3 +367,19 @@ def test_the_arp_table_is_not_read_after_the_deadline():
     platform = StubPlatform(alive=[], neighbours=[neighbour(20, doc_mac(1))])
     run(platform, FakeNetIO())
     assert platform.arp_calls == 1
+
+
+def test_sweep_note_mentions_the_time_limit_when_pings_failed_and_addresses_were_skipped():
+    clock = FakeClock()
+    limits = scanner.ScanLimits(sweep_workers=1, port_workers=1)
+
+    class Slow(StubPlatform):
+        def ping_host(self, target, timeout_ms):
+            if target.endswith(".3"):
+                self.clock.advance(1.0)
+                raise Unavailable("error", "`ping` did not finish in time.")
+            return super().ping_host(target, timeout_ms)
+
+    scan = run(Slow(alive=[], clock=clock, ping_cost=1.0), FakeNetIO(clock=clock), clock=clock, limits=limits)
+    assert scan.addresses_failed > 0 and scan.addresses_skipped > 0
+    assert any("pings could not run" in n and "time limit" in n for n in scan.notes)

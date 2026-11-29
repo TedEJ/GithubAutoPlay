@@ -6,7 +6,7 @@ passive mode. A rule names all devices it applies to; each device also gets
 the rule ids in Device.hazards, which the Devices table of the report shows.
 
 Known file server (for the SMB rule): a device whose kind is "nas". The kind
-comes from the vendor prefix (Synology, QNAP), from the name (nas, diskstation,
+comes from the vendor prefix (Synology, QNAP, Buffalo), from the name (nas, diskstation,
 storage, fileserver ...), from the Server header or from an mDNS service
 type. This computer is not scanned, so its own file sharing is not judged
 here (passive mode reports its listening ports).
@@ -31,7 +31,11 @@ HAZARD_LABELS = {
     "dev.new": "NEW",
 }
 
-ADMIN_KINDS = ("router", "camera", "nas", "printer")
+# "pcprinter" (HP) is included: an HP device with a web page is mostly a printer,
+# whose admin page matters. "mobile" (Huawei, Apple ...) is not: phones rarely
+# serve a page, and a Huawei provider box is the gateway (forced to router) or
+# shows a login (WWW-Authenticate), which counts anyway.
+ADMIN_KINDS = ("router", "camera", "nas", "printer", "pcprinter")
 
 
 def describe(device: Device) -> str:
