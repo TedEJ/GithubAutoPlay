@@ -31,7 +31,11 @@ HAZARD_LABELS = {
     "dev.new": "NEW",
 }
 
-ADMIN_KINDS = ("router", "camera", "nas", "printer")
+# "pcprinter" (HP) is included: an HP device with a web page is mostly a printer,
+# whose admin page matters. "mobile" (Huawei, Apple ...) is not: phones rarely
+# serve a page, and a Huawei provider box is the gateway (forced to router) or
+# shows a login (WWW-Authenticate), which counts anyway.
+ADMIN_KINDS = ("router", "camera", "nas", "printer", "pcprinter")
 
 
 def describe(device: Device) -> str:

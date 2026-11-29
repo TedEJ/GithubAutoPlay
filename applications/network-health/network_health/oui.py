@@ -29,6 +29,7 @@ KIND_TEXT = {
     "netcard": "a computer or a built-in network card",
     "tv": "a TV or media device",
     "pcprinter": "a computer or a printer",
+    "storage": "a storage device, media player or network gear",
 }
 
 # The same kinds, short, for the table of the report.
@@ -40,6 +41,7 @@ KIND_SHORT = {
     "consumer": "phone, TV or appliance", "vm": "virtual machine",
     "netcard": "computer or network card", "tv": "TV or media device",
     "pcprinter": "computer or printer",
+    "storage": "storage device",
 }
 
 _PREFIX_RE = re.compile(r"^[0-9A-F]{6}$")

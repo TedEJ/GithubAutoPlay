@@ -210,7 +210,9 @@ def _sweep(platform, guard, hosts, limits, clock, start, deadline, result) -> se
     elif errors:
         result.notes.append(f"{result.addresses_failed} pings could not run (for example: "
                             f"{errors[0]}), so those addresses may have been missed by "
-                            "the sweep.")
+                            "the sweep." + (" The time limit also stopped the sweep before "
+                                            f"{result.addresses_skipped} addresses."
+                                            if result.addresses_skipped else ""))
     return {str(h) for h, a in zip(hosts, answers) if a is True}
 
 
