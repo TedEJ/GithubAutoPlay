@@ -7,7 +7,7 @@ from datetime import datetime
 
 from .checks import AREAS, DEVICES, CheckResult
 from .device_checks import HAZARD_LABELS
-from .devices import Device, DeviceScan
+from .devices import TLS_FAILED, TLS_OLD, Device, DeviceScan
 from .models import BAD, GOOD, INFO, SKIPPED, WARN
 from .oui import KIND_SHORT
 
@@ -73,11 +73,20 @@ def _area_line(results: list[CheckResult], area: str) -> str:
     return f"  {area:<15} {verdict.upper():<8} {ran} checks, {detail}"
 
 
+_TLS_NOTE = {TLS_OLD: " (outdated TLS)", TLS_FAILED: " (TLS handshake failed)"}
+
+
+def _one_port_text(device: Device, port: int) -> str:
+    service = device.services.get(port)
+    if service is None:
+        return str(port)
+    return f"{port} {service.name}" + _TLS_NOTE.get(service.tls_status, "")
+
+
 def _port_text(device: Device) -> str:
     if not device.open_ports:
         return "none" if device.ports_complete else "none found (not fully checked)"
-    text = ", ".join(f"{p} {device.services[p].name}" if p in device.services else str(p)
-                     for p in device.open_ports)
+    text = ", ".join(_one_port_text(device, p) for p in device.open_ports)
     return text if device.ports_complete else text + " (not fully checked)"
 
 

@@ -379,3 +379,66 @@ def test_windows_ping_host_runs_one_system_ping_by_its_full_path():
     assert platform.ping_host(private_ip(21), 500) is False
     assert runner.calls[0] == (ntpath.join(WINDOWS_ROOT, "System32", "ping.exe"),
                                "-n", "1", "-w", "500", target)
+
+
+def https_scenario(tmp_path):
+    """A home network with the four HTTPS cases: a modern TLS 1.3 device, a device
+    that speaks TLS 1.0 only, a device whose handshake fails with an unknown
+    version, and a device whose HTTPS port is closed (it only has plain HTTP)."""
+    page = ProbeResult(True, b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=x\r\n"
+                             b"Server: ExampleHTTPd\r\n\r\n")
+    modern, old, unknown, closed = (private_ip(n) for n in (61, 62, 63, 64))
+    platform, runner, io_ = scenario(tmp_path, extra_alive=[modern, old, unknown, closed],
+                                     extra_ports={
+        modern: {80: page, 443: ProbeResult(True, tls_version="TLSv1.3", tls_status="ok")},
+        old: {80: page, 443: ProbeResult(True, tls_status="failed")},
+        unknown: {80: page, 8443: ProbeResult(True, tls_status="failed")},
+        closed: {80: page},
+    })
+    io_.legacy_ports = {
+        old: {443: ProbeResult(True, tls_version="TLSv1", tls_status="old")},
+        unknown: {8443: ProbeResult(True, tls_status="failed")},
+    }
+    return platform, io_, (modern, old, unknown, closed)
+
+
+def test_report_text_names_old_and_failed_https_and_does_not_say_no_https(tmp_path):
+    platform, io_, (modern, old, unknown, closed) = https_scenario(tmp_path)
+    code, text, _, _ = run_cli(["--active", "--yes"], tmp_path, platform, io_=io_)
+    assert code == 0
+    assert "[WARN] Devices - HTTPS with outdated encryption (TLS 1.0 or 1.1)" in text
+    assert f"{old} port 443 (TLSv1)" in text
+    assert "[INFO] Devices - HTTPS port open but the secure connection failed" in text
+    assert f"{unknown} port 8443" in text
+    assert "Fix: Update the device's firmware" in text
+    admin = next(line for line in text.splitlines()
+                 if line.strip().startswith("[WARN] Devices - Admin page on plain HTTP"))
+    # The device with no HTTPS at all is still said to have none; the others are not.
+    none_part = admin.split("only plain HTTP, no HTTPS: ")[1].split(";")[0]
+    assert closed in none_part and old not in none_part and unknown not in none_part
+    assert f"{old} port 443" in admin and f"{unknown} port 8443" in admin
+    assert f"{modern}" in admin and "HTTP and HTTPS both offered" in admin
+
+
+def test_json_has_the_tls_status_of_every_https_case(tmp_path):
+    platform, io_, (modern, old, unknown, closed) = https_scenario(tmp_path)
+    code, text, _, _ = run_cli(["--active", "--yes", "--json"], tmp_path, platform, io_=io_)
+    data = json.loads(text)
+    by_ip = {d["ip"]: d for d in data["devices"]}
+    assert by_ip[modern]["services"]["443"] == {
+        **by_ip[modern]["services"]["443"], "tls_version": "TLSv1.3", "tls_status": "ok"}
+    assert by_ip[old]["services"]["443"]["tls_version"] == "TLSv1"
+    assert by_ip[old]["services"]["443"]["tls_status"] == "old"
+    assert by_ip[unknown]["services"]["8443"]["tls_version"] == ""
+    assert by_ip[unknown]["services"]["8443"]["tls_status"] == "failed"
+    assert "443" not in by_ip[closed]["services"] and 443 not in by_ip[closed]["open_ports"]
+    assert "dev.old_tls" in by_ip[old]["hazards"] and "dev.tls_failed" in by_ip[unknown]["hazards"]
+    results = {r["id"]: r for r in data["results"]}
+    assert results["dev.old_tls"]["status"] == WARN
+    assert results["dev.old_tls"]["details"]["ports"] == {old: [443]}
+    assert results["dev.tls_failed"]["status"] == INFO
+    assert results["dev.old_tls"]["fix"] and results["dev.old_tls"]["why"]
+    assert results["dev.tls_failed"]["fix"] and results["dev.tls_failed"]["why"]
+    # one extra handshake for each failed port, none for the other ports
+    assert sorted(c[1:] for c in io_.calls if c[0] == "tls_legacy") == [
+        (old, 443), (unknown, 8443)]

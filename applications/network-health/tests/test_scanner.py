@@ -383,3 +383,161 @@ def test_sweep_note_mentions_the_time_limit_when_pings_failed_and_addresses_were
     scan = run(Slow(alive=[], clock=clock, ping_cost=1.0), FakeNetIO(clock=clock), clock=clock, limits=limits)
     assert scan.addresses_failed > 0 and scan.addresses_skipped > 0
     assert any("pings could not run" in n and "time limit" in n for n in scan.notes)
+
+
+# ---------------------------------------------------------------- HTTPS: ok, old, failed, closed
+
+TLS_OK_13 = ProbeResult(True, tls_version="TLSv1.3", tls_status="ok")
+TLS_FAILED = ProbeResult(True, tls_status="failed")
+TLS_OLD_10 = ProbeResult(True, tls_version="TLSv1", tls_status="old")
+TLS_OLD_11 = ProbeResult(True, tls_version="TLSv1.1", tls_status="old")
+
+
+def tls_calls(io, kind):
+    return [c for c in io.calls if c[0] == kind]
+
+
+def test_the_four_https_cases_are_told_apart():
+    ok, old, unknown, closed = (private_ip(n) for n in (20, 21, 22, 23))
+    platform = StubPlatform(alive=[ok, old, unknown, closed])
+    io = FakeNetIO(
+        ports={ok: {443: TLS_OK_13, 8443: ProbeResult(True, tls_version="TLSv1.2")},
+               old: {443: TLS_FAILED, 8443: TLS_FAILED},
+               unknown: {443: TLS_FAILED},
+               closed: {80: HTTP_OK}},
+        legacy_ports={old: {443: TLS_OLD_10, 8443: TLS_OLD_11},
+                      unknown: {443: TLS_FAILED}})
+    scan = run(platform, io)
+    by_ip = {d.ip: d for d in scan.devices}
+
+    both = by_ip[ok].services
+    assert both[443].tls_status == "ok" and both[443].tls_version == "TLSv1.3"
+    assert both[8443].tls_status == "ok" and both[8443].is_https    # a fake with a version only
+
+    assert by_ip[old].services[443].tls_status == "old"
+    assert by_ip[old].services[443].tls_version == "TLSv1" and not by_ip[old].services[443].is_https
+    assert by_ip[old].services[8443].tls_version == "TLSv1.1"
+
+    bad = by_ip[unknown].services[443]
+    assert bad.tls_status == "failed" and bad.tls_version == "" and not bad.is_https
+    assert bad.https_offered and by_ip[unknown].open_ports == [443]
+
+    assert 443 not in by_ip[closed].services and by_ip[closed].open_ports == [80]
+    assert scan.complete
+
+
+def test_the_extra_handshake_is_made_only_for_a_failed_handshake_and_once_per_port():
+    ok, failed, closed = (private_ip(n) for n in (20, 21, 22))
+    platform = StubPlatform(alive=[ok, failed, closed])
+    io = FakeNetIO(ports={ok: {443: TLS_OK_13, 8443: TLS_OK_13},
+                          failed: {443: TLS_FAILED, 8443: TLS_FAILED}},
+                   legacy_ports={failed: {443: TLS_OLD_10, 8443: TLS_FAILED}})
+    run(platform, io)
+    assert tls_calls(io, "tls_legacy") == [("tls_legacy", failed, 443),
+                                           ("tls_legacy", failed, 8443)]
+    for ip in (ok, failed, closed):               # the normal handshake: once per port
+        assert [c[2] for c in tls_calls(io, "tls") if c[1] == ip] == [443, 8443]
+    # Port 8443 failed twice and is still only tried once more, not again.
+    assert len(tls_calls(io, "tls_legacy")) == 2
+
+
+def test_the_extra_handshake_goes_through_the_guard_like_the_first_one():
+    class SpyGuard(ScanGuard):
+        def __init__(self, target):
+            super().__init__(target)
+            self.checked = []
+
+        def check_host(self, ip):
+            self.checked.append(ip)
+            return super().check_host(ip)
+
+    target = make_target()
+    guard = SpyGuard(target)
+    device = private_ip(20)
+
+    class Io(FakeNetIO):
+        first_probe_at = None
+
+        def _answer(self, kind, ip, port, table=None):
+            if self.first_probe_at is None:
+                self.first_probe_at = len(guard.checked)
+            return super()._answer(kind, ip, port, table)
+
+    io = Io(ports={device: {443: TLS_FAILED}}, legacy_ports={device: {443: TLS_OLD_10}})
+    scanner.scan(StubPlatform(alive=[device]), target, guard, io, clock=FakeClock())
+    unicast = [c for c in io.calls if c[0] != "multicast"]
+    assert ("tls_legacy", device, 443) in unicast
+    # From the first port check on, every operation (the extra handshake too) was
+    # checked by the guard right before it, and nothing else was.
+    assert guard.checked[io.first_probe_at - 1:] == [device] * len(unicast)
+
+
+def test_the_extra_handshake_is_cut_by_the_time_limit_and_the_port_stays_failed():
+    clock = FakeClock()
+    device = private_ip(20)
+
+    class Slow(FakeNetIO):
+        def tls_handshake(self, ip, port, timeout):
+            self.clock.advance(100.0)                     # uses up the whole limit
+            return super().tls_handshake(ip, port, timeout)
+
+    limits = scanner.ScanLimits(sweep_workers=1, port_workers=1, time_limit_s=100.0)
+    io = Slow(ports={device: {443: TLS_FAILED}}, legacy_ports={device: {443: TLS_OLD_10}},
+              clock=clock)
+    scan = run(StubPlatform(alive=[device]), io, clock=clock, limits=limits)
+    assert tls_calls(io, "tls_legacy") == []                 # no time: not started
+    [found] = scan.devices
+    assert found.services[443].tls_status == "failed" and found.services[443].tls_version == ""
+    assert found.open_ports == [443] and not found.ports_complete
+    assert not scan.complete and "port checks" in scan.stopped
+
+
+def test_a_failing_extra_handshake_leaves_the_port_failed_and_never_crashes():
+    class Broken(FakeNetIO):
+        def tls_legacy_handshake(self, ip, port, timeout):
+            raise OSError("reset")
+
+    device = private_ip(20)
+    scan = run(StubPlatform(alive=[device]), Broken(ports={device: {443: TLS_FAILED}}))
+    assert scan.devices[0].services[443].tls_status == "failed"
+
+
+def test_full_slash_24_scan_with_failing_https_everywhere_ends_within_the_time_limit():
+    """The worst case for the extra handshake: 60 devices, both HTTPS ports open
+    with a failing handshake, so each device gets two extra handshakes. Every
+    operation is charged its slowest time (2 s) divided by the workers, like
+    in the test of the plain /24 scan; the 300 s limit must still hold and the
+    scan must still be complete."""
+    limits = scanner.ScanLimits()
+    clock = FakeClock()
+    start = clock.monotonic()
+    alive = [private_ip(n) for n in range(20, 80)]
+    platform = StubPlatform(alive=alive, clock=clock, ping_cost=3.0 / limits.sweep_workers)
+    ports = {ip: {443: TLS_FAILED, 8443: TLS_FAILED} for ip in alive}
+    legacy = {ip: {443: TLS_OLD_10, 8443: TLS_FAILED} for ip in alive}
+    io = FakeNetIO(ports=ports, legacy_ports=legacy, clock=clock,
+                   cost=2.0 / limits.port_workers, multicast_cost=4.0)
+    scan = run(platform, io, clock=clock, limits=limits)
+    elapsed = clock.monotonic() - start
+    assert scan.complete, scan.stopped
+    assert elapsed <= thresholds.SCAN_TIME_LIMIT_S
+    assert len(tls_calls(io, "tls_legacy")) == 2 * len(alive)       # at most one per port
+    per_port = {(c[1], c[2]) for c in tls_calls(io, "tls_legacy")}
+    assert len(per_port) == len(tls_calls(io, "tls_legacy"))
+
+
+def test_extra_handshakes_do_not_push_a_busy_scan_past_the_limit():
+    """The limit is enforced, not only met: with a tight limit and one worker the
+    extra handshakes are among the operations that are skipped, and the scan ends
+    inside the limit, marked incomplete."""
+    clock = FakeClock()
+    start = clock.monotonic()
+    alive = [private_ip(n) for n in range(20, 40)]
+    limits = scanner.ScanLimits(sweep_workers=1, port_workers=1, time_limit_s=60.0)
+    ports = {ip: {443: TLS_FAILED, 8443: TLS_FAILED} for ip in alive}
+    legacy = {ip: {443: TLS_OLD_10, 8443: TLS_OLD_10} for ip in alive}
+    io = FakeNetIO(ports=ports, legacy_ports=legacy, clock=clock, cost=1.0)
+    scan = run(StubPlatform(alive=alive), io, clock=clock, limits=limits)
+    assert clock.monotonic() - start <= 60.0
+    assert not scan.complete and "port checks" in scan.stopped
+    assert any(not d.ports_complete for d in scan.devices)

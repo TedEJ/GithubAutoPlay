@@ -107,25 +107,48 @@ def test_http_head_survives_a_failing_send(monkeypatch, io):
 
 
 class FakeContext:
+    """Stands in for ssl.SSLContext. Every context made is kept in `instances`.
+    `versions` is what the next handshakes report (one per wrap_socket call), a
+    failure is an exception in `fail`; `reject_minimum` and `reject_ciphers` make
+    the setup raise, like an OpenSSL that cannot offer old TLS."""
+
     instances = []
+    versions = []
     fail = None
+    reject_minimum = None
+    reject_ciphers = None
 
     def __init__(self, protocol):
         self.protocol = protocol
-        self.sent_nothing = True
+        self.ciphers = None
+        self.wrapped = 0
+        self._minimum = None
         FakeContext.instances.append(self)
 
+    @property
+    def minimum_version(self):
+        return self._minimum
+
+    @minimum_version.setter
+    def minimum_version(self, value):
+        if FakeContext.reject_minimum:
+            raise FakeContext.reject_minimum
+        self._minimum = value
+
     def set_ciphers(self, ciphers):
-        pass
+        if FakeContext.reject_ciphers:
+            raise FakeContext.reject_ciphers
+        self.ciphers = ciphers
 
     def wrap_socket(self, sock, server_hostname=None):
+        self.wrapped += 1
         if FakeContext.fail:
             raise FakeContext.fail
-        context = self
+        version = FakeContext.versions.pop(0) if FakeContext.versions else "TLSv1.2"
 
         class Wrapped:
             def version(self):
-                return "TLSv1.2"
+                return version
 
             def __enter__(self):
                 return self
@@ -134,27 +157,121 @@ class FakeContext:
                 return False
 
         assert server_hostname is None
-        assert context.verify_mode == ssl.CERT_NONE and context.check_hostname is False
+        assert self.verify_mode == ssl.CERT_NONE and self.check_hostname is False
         return Wrapped()
 
 
-def test_tls_handshake_does_not_verify_and_sends_nothing(monkeypatch, io):
+@pytest.fixture
+def fake_tls(monkeypatch):
+    FakeContext.instances = []
+    FakeContext.versions = []
+    FakeContext.fail = None
+    FakeContext.reject_minimum = None
+    FakeContext.reject_ciphers = None
+    monkeypatch.setattr(netio.ssl, "SSLContext", FakeContext)
+    return FakeContext
+
+
+def test_tls_handshake_does_not_verify_and_sends_nothing(monkeypatch, io, fake_tls):
     sock = FakeTcp()
     connects_to(monkeypatch, sock)
-    FakeContext.fail = None
-    monkeypatch.setattr(netio.ssl, "SSLContext", FakeContext)
     result = io.tls_handshake(private_ip(20), 443, 2.0)
-    assert result.open and result.tls_version == "TLSv1.2"
+    assert result.open and result.tls_version == "TLSv1.2" and result.tls_status == "ok"
     assert sock.sent == []
+    [context] = fake_tls.instances
+    # The normal handshake is a modern client: nothing is loosened.
+    assert context.minimum_version is None and context.ciphers is None
 
 
-def test_failed_handshake_still_reports_the_port_open(monkeypatch, io):
+def test_tls_handshake_tells_ok_failed_and_closed_apart(monkeypatch, io, fake_tls):
     connects_to(monkeypatch, FakeTcp())
-    FakeContext.fail = ssl.SSLError("not tls")
-    monkeypatch.setattr(netio.ssl, "SSLContext", FakeContext)
-    result = io.tls_handshake(private_ip(20), 8443, 2.0)
-    assert result.open and result.tls_version == ""
-    FakeContext.fail = None
+    fake_tls.fail = ssl.SSLError("not tls")
+    failed = io.tls_handshake(private_ip(20), 8443, 2.0)
+    assert failed.open and failed.tls_version == "" and failed.tls_status == "failed"
+    connects_to(monkeypatch, None)
+    closed = io.tls_handshake(private_ip(20), 8443, 2.0)
+    assert closed.open is False and closed.tls_status == "closed"
+    assert len(fake_tls.instances) == 1            # no handshake without a connection
+
+
+@pytest.mark.parametrize("version", ["TLSv1", "TLSv1.1"])
+def test_legacy_handshake_reports_old_tls_only_to_learn_the_version(
+        monkeypatch, io, fake_tls, version):
+    sock = FakeTcp()
+    opened = connects_to(monkeypatch, sock)
+    fake_tls.versions = [version]
+    result = io.tls_legacy_handshake(private_ip(20), 443, 2.0)
+    assert result.open and result.tls_version == version and result.tls_status == "old"
+    assert opened == [((private_ip(20), 443), 2.0)]       # one new connection
+    assert sock.sent == [] and sock.closed                # nothing sent after it
+    [context] = fake_tls.instances
+    assert context.minimum_version.name in ("TLSv1", "TLSv1_1")
+    assert context.ciphers == "DEFAULT:@SECLEVEL=0"
+    assert context.verify_mode == ssl.CERT_NONE and context.check_hostname is False
+    assert context.wrapped == 1
+
+
+@pytest.mark.parametrize("version", ["TLSv1.2", "TLSv1.3"])
+def test_legacy_handshake_that_gets_modern_tls_is_not_reported_as_old(
+        monkeypatch, io, fake_tls, version):
+    connects_to(monkeypatch, FakeTcp())
+    fake_tls.versions = [version]
+    result = io.tls_legacy_handshake(private_ip(20), 443, 2.0)
+    assert result.open and result.tls_status == "failed" and result.tls_version == ""
+
+
+def test_legacy_handshake_that_fails_stays_failed_and_a_closed_port_is_closed(
+        monkeypatch, io, fake_tls):
+    connects_to(monkeypatch, FakeTcp())
+    fake_tls.fail = ssl.SSLError("handshake failure")
+    result = io.tls_legacy_handshake(private_ip(20), 443, 2.0)
+    assert result.open and result.tls_status == "failed" and result.tls_version == ""
+    connects_to(monkeypatch, None)
+    assert io.tls_legacy_handshake(private_ip(20), 443, 2.0).tls_status == "closed"
+
+
+@pytest.mark.parametrize("how", ["no_support", "minimum", "ciphers"])
+def test_legacy_handshake_says_unknown_when_this_openssl_cannot_offer_old_tls(
+        monkeypatch, io, fake_tls, how):
+    opened = connects_to(monkeypatch, FakeTcp())
+    if how == "no_support":
+        monkeypatch.setattr(netio.ssl, "HAS_TLSv1", False, raising=False)
+        monkeypatch.setattr(netio.ssl, "HAS_TLSv1_1", False, raising=False)
+    elif how == "minimum":
+        fake_tls.reject_minimum = ValueError("unsupported protocol version")
+    else:
+        fake_tls.reject_ciphers = ssl.SSLError("no cipher match")
+    result = io.tls_legacy_handshake(private_ip(20), 443, 2.0)
+    assert result.open and result.tls_status == "failed" and result.tls_version == ""
+    assert opened == []                         # no guess, and no connection for it
+    assert all(c.wrapped == 0 for c in fake_tls.instances)
+
+
+def test_legacy_context_setup_leaves_no_deprecation_warning():
+    """Python warns that TLS 1.0/1.1 are deprecated; the setup must not let the
+    warning out (it would show in the report output and in the tests). This uses
+    the real ssl module and opens no socket."""
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        context = netio._legacy_context()
+    assert [str(w.message) for w in caught] == []
+    if context is not None:                    # None: this OpenSSL has no old TLS
+        assert context.verify_mode == ssl.CERT_NONE and context.check_hostname is False
+        assert context.minimum_version.name in ("TLSv1", "TLSv1_1")
+
+
+def test_every_legacy_context_is_new_and_the_normal_one_is_never_loosened(
+        monkeypatch, io, fake_tls):
+    connects_to(monkeypatch, FakeTcp())
+    fake_tls.fail = ssl.SSLError("x")
+    io.tls_handshake(private_ip(20), 443, 2.0)
+    io.tls_legacy_handshake(private_ip(20), 443, 2.0)
+    io.tls_legacy_handshake(private_ip(20), 443, 2.0)
+    normal, legacy1, legacy2 = fake_tls.instances
+    assert normal.ciphers is None and normal.minimum_version is None
+    assert legacy1 is not legacy2 and legacy1.ciphers and legacy2.ciphers
 
 
 class FakeUdp:
