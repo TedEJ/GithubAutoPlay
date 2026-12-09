@@ -223,11 +223,15 @@ class StubPlatform:
 
 class FakeNetIO(NetIO):
     """Answers from made-up data and records every call. ports maps an address
-    to {port: ProbeResult or True}; mdns and ssdp are lists of (sender, packet)."""
+    to {port: ProbeResult or True}; mdns and ssdp are lists of (sender, packet).
+    legacy_ports answers the extra TLS handshake the same way (what a client that
+    allows TLS 1.0 and 1.1 gets); an address or port that is not in it gives a
+    closed answer, so a test that does not set it sees "handshake failed"."""
 
     def __init__(self, ports=None, mdns=(), ssdp=(), clock=None, cost=0.0, mdns_error=None,
-                 multicast_cost=0.0):
+                 multicast_cost=0.0, legacy_ports=None):
         self.ports = ports or {}
+        self.legacy_ports = legacy_ports or {}
         self.mdns = list(mdns)
         self.ssdp = list(ssdp)
         self.clock = clock
@@ -237,12 +241,12 @@ class FakeNetIO(NetIO):
         self.calls: list[tuple] = []
         self._lock = threading.Lock()
 
-    def _answer(self, kind, ip, port):
+    def _answer(self, kind, ip, port, table=None):
         with self._lock:
             self.calls.append((kind, ip, port))
         if self.clock and self.cost:
             self.clock.advance(self.cost)
-        answer = self.ports.get(ip, {}).get(port)
+        answer = (self.ports if table is None else table).get(ip, {}).get(port)
         if answer is None:
             return ProbeResult(False)
         return ProbeResult(True) if answer is True else answer
@@ -258,6 +262,9 @@ class FakeNetIO(NetIO):
 
     def tls_handshake(self, ip, port, timeout):
         return self._answer("tls", ip, port)
+
+    def tls_legacy_handshake(self, ip, port, timeout):
+        return self._answer("tls_legacy", ip, port, table=self.legacy_ports)
 
     def multicast_query(self, group, port, payload, *, local_ip, sends, wait, max_packets):
         with self._lock:

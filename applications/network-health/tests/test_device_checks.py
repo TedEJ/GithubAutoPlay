@@ -60,7 +60,7 @@ def test_without_any_problem_every_rule_is_good():
     got = by_id(results)
     assert got["dev.summary"].status == GOOD
     for rule_id in ("dev.telnet", "dev.ftp", "dev.smb", "dev.remote", "dev.http_admin",
-                    "dev.upnp", "dev.tr069", "dev.unknown"):
+                    "dev.old_tls", "dev.tls_failed", "dev.upnp", "dev.tr069", "dev.unknown"):
         assert got[rule_id].status == GOOD, rule_id
     assert got["dev.new"].status == INFO          # nothing saved to compare with
     assert quiet.hazards == []
@@ -220,11 +220,16 @@ def test_every_rule_that_fires_has_a_why_and_a_fix_tip():
         device(1, ports=[7547, 80], services={80: http()}, is_gateway=True, upnp=True),
         device(40, ports=[23, 21, 445, 3389], mac=doc_mac(0x40)),
         device(41, ports=[5900], mac=doc_mac(0x41), name="x"),
+        device(42, services={443: ServiceInfo(443, "https", tls_version="TLSv1",
+                                              tls_status="old"),
+                             8443: ServiceInfo(8443, "https-alt", tls_status="failed")},
+               mac=doc_mac(0x42), name="y"),
     ]
     results = check_devices(scan_of(*worst), snapshot_with(doc_mac(0x99)))
     firing = {r.id: r for r in results if r.status in (BAD, WARN, INFO)}
     for rule_id in ("dev.telnet", "dev.ftp", "dev.smb", "dev.remote", "dev.http_admin",
-                    "dev.upnp", "dev.tr069", "dev.unknown", "dev.new"):
+                    "dev.old_tls", "dev.tls_failed", "dev.upnp", "dev.tr069", "dev.unknown",
+                    "dev.new"):
         assert rule_id in firing, rule_id
         assert firing[rule_id].why and firing[rule_id].fix, rule_id
     assert len(describe(worst[1])) > 0
@@ -305,3 +310,136 @@ def test_hp_pcprinter_counts_for_the_admin_page_rule_but_huawei_mobile_does_not(
     # A Huawei box that asks for a login is still caught by the login rule.
     login = device(63, services={80: http(status=401, auth=True)}, mac=mac_with_prefix("001882"))
     assert private_ip(63) in rule([login], "dev.http_admin").details["devices"]
+
+
+# ---------------------------------------------------------------- outdated or broken HTTPS (#159)
+
+def https_old(port=443, version="TLSv1"):
+    return ServiceInfo(port, "https", tls_version=version, tls_status="old")
+
+
+def https_failed(port=443):
+    return ServiceInfo(port, "https", tls_status="failed")
+
+
+def test_https_service_states_and_backward_compatible_version_only_service():
+    assert https().tls_status == "ok" and https().is_https           # a version alone is "ok"
+    assert https_old().tls_status == "old" and not https_old().is_https
+    assert ServiceInfo(443, "https", tls_version="TLSv1.1").tls_status == "old"
+    failed = https_failed()
+    assert not failed.is_https and failed.https_offered and failed.tls_version == ""
+    assert not ServiceInfo(80, "http", http_status=200).https_offered
+
+
+def test_old_tls_only_https_is_a_warn_with_why_and_a_fix_tip():
+    cam = device(48, services={443: https_old(443, "TLSv1"), 8443: https_old(8443, "TLSv1.1")},
+                 mac=mac_with_prefix("1868CB"), name="ExampleCam")        # Hikvision
+    fine = device(49, services={443: https()}, name="ok-device")
+    r = rule([cam, fine], "dev.old_tls")
+    assert r.status == WARN
+    assert r.details["devices"] == [private_ip(48)]
+    assert r.details["ports"] == {private_ip(48): [443, 8443]}
+    assert "TLS 1.0 or 1.1" in r.summary and "port 443 (TLSv1)" in r.summary
+    assert "port 8443 (TLSv1.1)" in r.summary and "ExampleCam" in r.summary
+    assert "browsers" in r.why and "firmware" in r.why
+    assert "Update the device's firmware" in r.fix and "replace the device" in r.fix
+    assert "dev.old_tls" in cam.hazards and fine.hazards == []
+
+
+def test_handshake_failed_with_unknown_version_is_an_info_with_a_tip():
+    box = device(50, services={443: https_failed()}, name="ExampleBox")
+    r = rule([box], "dev.tls_failed")
+    assert r.status == INFO
+    assert r.details["devices"] == [private_ip(50)] and r.details["ports"] == {
+        private_ip(50): [443]}
+    assert "handshake failed" in r.summary and "unknown" in r.summary
+    assert "not the same as 'no HTTPS'" in r.why
+    assert "web interface" in r.fix and "firmware" in r.fix
+    assert "dev.tls_failed" in box.hazards
+    assert rule([box], "dev.old_tls").status == GOOD       # not reported as outdated
+
+
+def test_the_new_https_rules_are_good_when_nothing_applies():
+    quiet = device(20, services={80: http(), 443: https()}, name="tv", is_gateway=False)
+    for rule_id in ("dev.old_tls", "dev.tls_failed"):
+        assert rule([quiet], rule_id).status == GOOD, rule_id
+    assert quiet.hazards == []
+
+
+def test_a_failed_handshake_is_never_called_no_https_in_the_admin_page_finding():
+    router = device(1, services={80: http(), 443: https_failed()}, is_gateway=True)
+    r = rule([router], "dev.http_admin")
+    assert r.status == WARN
+    assert "no HTTPS" not in r.summary and "only plain HTTP" not in r.summary
+    assert "HTTPS port is open but the secure connection failed" in r.summary
+    assert f"{private_ip(1)} port 443" in r.summary
+    assert "does not work" in r.fix and "https://" in r.fix and "password" in r.why
+
+
+def test_outdated_https_is_named_in_the_admin_page_finding_too():
+    router = device(1, services={80: http(), 8443: https_old(8443)}, is_gateway=True)
+    r = rule([router], "dev.http_admin")
+    assert r.status == WARN
+    assert "outdated encryption (TLS 1.0 or 1.1" in r.summary and "port 8443 (TLSv1)" in r.summary
+    assert "no HTTPS" not in r.summary
+
+
+def test_the_admin_page_wording_for_every_https_case():
+    base = dict(is_gateway=True)
+    cases = {
+        "none": ({80: http()}, "only plain HTTP, no HTTPS", WARN),
+        "ok": ({80: http(), 443: https()}, "HTTP and HTTPS both offered", INFO),
+        "old": ({80: http(), 443: https_old()}, "outdated encryption", WARN),
+        "failed": ({80: http(), 443: https_failed()}, "secure connection failed", WARN),
+        # one working HTTPS port is enough, whatever the other one does
+        "ok and failed": ({80: http(), 443: https(), 8443: https_failed(8443)},
+                          "HTTP and HTTPS both offered", INFO),
+        # the closed port has no service at all
+        "closed": ({80: http()}, "only plain HTTP, no HTTPS", WARN),
+    }
+    for name, (svc, text, status) in cases.items():
+        r = rule([device(1, services=svc, **base)], "dev.http_admin")
+        assert text in r.summary and r.status == status, name
+
+
+def test_a_device_can_be_in_each_admin_group_at_once():
+    none = device(1, services={80: http()}, is_gateway=True)
+    old = device(48, services={80: http(), 443: https_old()}, mac=mac_with_prefix("1868CB"))
+    failed = device(49, services={80: http(), 8443: https_failed(8443)},
+                    mac=mac_with_prefix("1868CB"))
+    r = rule([none, old, failed], "dev.http_admin")
+    assert r.details["devices"] == [private_ip(n) for n in (1, 48, 49)]
+    assert "only plain HTTP, no HTTPS: " + private_ip(1) in r.summary
+    assert all(rid in d.hazards for d in (none, old, failed) for rid in ("dev.http_admin",))
+
+
+def test_text_and_json_report_show_old_and_failed_https():
+    old = device(48, services={443: https_old()}, mac=mac_with_prefix("1868CB"),
+                 name="ExampleCam")
+    failed = device(49, services={80: http(), 8443: https_failed(8443)}, name="ExampleBox",
+                    is_gateway=True)
+    scan = scan_of(old, failed)
+    results = check_devices(scan, None)
+    text = build_text(results, contacted=[], generated=NOW, platform="Windows", scan=scan)
+    assert "[WARN] Devices - HTTPS with outdated encryption (TLS 1.0 or 1.1)" in text
+    assert "[INFO] Devices - HTTPS port open but the secure connection failed" in text
+    assert "Fix: Update the device's firmware" in text
+    section = text.split("Devices on ")[1].split("\n\n")[0]
+    old_row = next(line for line in section.splitlines() if private_ip(48) in line)
+    assert "443 https (outdated TLS)" in old_row and "outdated HTTPS (TLS 1.0/1.1)" in old_row
+    failed_row = next(line for line in section.splitlines() if private_ip(49) in line)
+    assert "8443 https (TLS handshake failed)" in failed_row
+    assert "HTTPS handshake failed" in failed_row
+
+    data = json.loads(json.dumps(build_json(results, contacted=[], generated=NOW,
+                                            platform="Windows", scan=scan)))
+    by_ip = {d["ip"]: d for d in data["devices"]}
+    assert by_ip[private_ip(48)]["services"]["443"]["tls_status"] == "old"
+    assert by_ip[private_ip(48)]["services"]["443"]["tls_version"] == "TLSv1"
+    assert by_ip[private_ip(49)]["services"]["8443"]["tls_status"] == "failed"
+    assert by_ip[private_ip(49)]["services"]["8443"]["tls_version"] == ""
+    assert "dev.old_tls" in by_ip[private_ip(48)]["hazards"]
+    assert "dev.tls_failed" in by_ip[private_ip(49)]["hazards"]
+    assert {"dev.old_tls", "dev.tls_failed"} <= set(data["findings"])
+    ids = {r["id"]: r for r in data["results"]}
+    assert ids["dev.old_tls"]["status"] == WARN and ids["dev.tls_failed"]["status"] == INFO

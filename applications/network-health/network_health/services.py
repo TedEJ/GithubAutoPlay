@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 
 from . import thresholds
-from .devices import ServiceInfo
+from .devices import TLS_CLOSED, ServiceInfo, classify_tls_version
 from .safe_text import clean_text
 
 BANNER, HTTP, TLS, CONNECT = "banner", "http", "tls", "connect"
@@ -106,6 +106,16 @@ def parse_http(data: bytes) -> dict | None:
     return info
 
 
+def tls_status(probe) -> str:
+    """The status of an answer of an HTTPS port: what the network layer said,
+    or worked out from the version (a probe with a version but no status, or an
+    open port with neither, which means the handshake failed)."""
+    status = getattr(probe, "tls_status", "")
+    if status:
+        return status
+    return classify_tls_version(probe.tls_version) if probe.open else TLS_CLOSED
+
+
 def service_from_probe(spec: PortSpec, probe) -> ServiceInfo:
     """Turn what a probe returned into a ServiceInfo."""
     info = ServiceInfo(spec.port, spec.name)
@@ -120,6 +130,7 @@ def service_from_probe(spec: PortSpec, probe) -> ServiceInfo:
             info.http_auth = parsed["auth"]
     elif spec.method == TLS:
         info.tls_version = clean_text(probe.tls_version, 16)
+        info.tls_status = tls_status(probe)
     return info
 
 

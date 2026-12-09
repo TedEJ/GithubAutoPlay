@@ -12,7 +12,9 @@ Steps (all limits are in thresholds.py and in the design document):
 4. A TCP connect check of the ports of services.PORT_PLAN on every device
    found, 16 devices at the same time, the ports of one device one after the
    other, at most 50 checks per second, and a banner or HTTP head or TLS
-   handshake for the ports that are open.
+   handshake for the ports that are open. An HTTPS port whose handshake fails
+   gets one more handshake (to learn an old TLS version), as its own
+   operation under the same deadline, guard and rate limit.
 5. Name, vendor and a guess of the kind of each device.
 
 The whole scan stops starting new work when the time limit is used up
@@ -31,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from . import discovery, oui, services, thresholds
-from .devices import Device, DeviceScan
+from .devices import TLS_FAILED, Device, DeviceScan
 from .models import Unavailable
 from .netio import NetIO, NetIOError, ProbeResult
 from .safe_text import clean_text
@@ -335,20 +337,41 @@ def _check_ports(guard, io, devices, limits, clock, deadline) -> bool:
     """Check the ports of every device; False when the time limit cut it short."""
     pacer = Pacer(clock, limits.port_interval_s)
 
+    def may_start(dev: Device) -> bool:
+        """The checks before every single operation (also the extra TLS
+        handshake): the deadline, the guard, the rate limit, the deadline
+        again after the wait."""
+        if deadline.expired():
+            dev.ports_complete = False
+            return False
+        guard.check_host(dev.ip)
+        pacer.wait()
+        if deadline.expired():  # the wait may have been long
+            dev.ports_complete = False
+            return False
+        return True
+
     def one_device(dev: Device) -> None:
         for spec in services.PORT_PLAN:
-            if deadline.expired():
-                dev.ports_complete = False
-                return
-            guard.check_host(dev.ip)
-            pacer.wait()
-            if deadline.expired():  # the wait may have been long
-                dev.ports_complete = False
+            if not may_start(dev):
                 return
             probe = _probe(io, dev.ip, spec, limits)
-            if probe.open:
-                dev.open_ports.append(spec.port)
+            if not probe.open:
+                continue
+            dev.open_ports.append(spec.port)
+            retry_wanted = spec.method == services.TLS and services.tls_status(probe) == TLS_FAILED
+            if retry_wanted and not may_start(dev):
+                # No time for the extra handshake: the service is recorded as
+                # failed with an unknown version, and the device as not complete.
                 dev.services[spec.port] = services.service_from_probe(spec, probe)
+                return
+            if retry_wanted:
+                # At most one extra handshake per HTTPS port, counted like any
+                # other operation (deadline, guard, rate limit above).
+                legacy = _probe_legacy_tls(io, dev.ip, spec, limits)
+                if legacy.open and legacy.tls_version:
+                    probe = legacy
+            dev.services[spec.port] = services.service_from_probe(spec, probe)
 
     with ThreadPoolExecutor(max_workers=max(1, limits.port_workers)) as pool:
         list(pool.map(one_device, devices))
@@ -368,6 +391,16 @@ def _probe(io: NetIO, ip: str, spec: services.PortSpec, limits: ScanLimits) -> P
         return io.connect(ip, spec.port, limits.connect_timeout_s)
     except OSError:
         return ProbeResult(False)
+
+
+def _probe_legacy_tls(io: NetIO, ip: str, spec: services.PortSpec,
+                      limits: ScanLimits) -> ProbeResult:
+    """The one extra handshake of an HTTPS port whose normal handshake failed:
+    it only learns the TLS version. Any problem leaves the port "failed"."""
+    try:
+        return io.tls_legacy_handshake(ip, spec.port, limits.tls_timeout_s)
+    except OSError:
+        return ProbeResult(True, tls_status=TLS_FAILED)
 
 
 # ---------------------------------------------------------------- identification

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from . import oui, services
 from .checks import DEVICES, CheckResult, plural
-from .devices import Device, DeviceScan
+from .devices import TLS_FAILED, TLS_OLD, Device, DeviceScan
 from .models import BAD, GOOD, INFO, WARN
 
 HAZARD_LABELS = {
@@ -25,6 +25,8 @@ HAZARD_LABELS = {
     "dev.smb": "SMB open",
     "dev.remote": "remote desktop open",
     "dev.http_admin": "admin page on plain HTTP",
+    "dev.old_tls": "outdated HTTPS (TLS 1.0/1.1)",
+    "dev.tls_failed": "HTTPS handshake failed",
     "dev.upnp": "answers UPnP",
     "dev.tr069": "TR-069 open",
     "dev.unknown": "unknown device",
@@ -68,9 +70,9 @@ def _open(devices: list[Device], port: int) -> list[Device]:
 
 
 def _result(rule: str, title: str, status: str, summary: str, devices: list[Device],
-            why: str = "", fix: str = "") -> CheckResult:
+            why: str = "", fix: str = "", **details) -> CheckResult:
     return CheckResult(rule, DEVICES, title, status, summary, why=why, fix=fix,
-                       details={"devices": [d.ip for d in devices]})
+                       details={"devices": [d.ip for d in devices], **details})
 
 
 def _good(rule: str, title: str, summary: str) -> CheckResult:
@@ -165,9 +167,24 @@ def _remote(devices):
             "forward the port from the router to the internet.")
 
 
+def _https_ports(device: Device, status: str) -> list[int]:
+    """The HTTPS ports (443, 8443) of a device whose scan result is `status`."""
+    return sorted(p for p, s in device.services.items()
+                  if p in services.HTTPS_PORTS and s.tls_status == status)
+
+
+def _describe_https(device: Device, status: str) -> str:
+    """For example "192.0.2.20 (name) port 443 (TLSv1)" or "... port 8443"."""
+    parts = []
+    for port in _https_ports(device, status):
+        version = device.services[port].tls_version
+        parts.append(f"port {port}" + (f" ({version})" if version else ""))
+    return f"{describe(device)} {', '.join(parts)}"
+
+
 def _http_admin(devices):
     title = "Admin page on plain HTTP"
-    warn, info = [], []
+    warn, old, failed, info = [], [], [], []
     for device in devices:
         plain = [s for p, s in device.services.items()
                  if p in services.HTTP_PORTS and s.is_http
@@ -178,31 +195,97 @@ def _http_admin(devices):
                       or any(s.http_auth for s in plain))
         if not admin_like:
             continue
-        https = any(p in services.HTTPS_PORTS and s.is_https
-                    for p, s in device.services.items())
-        (info if https else warn).append(device)
-    if not warn and not info:
+        # What the HTTPS ports of the device really are: a working HTTPS, only an
+        # outdated one (TLS 1.0/1.1), an open port whose handshake failed, or none.
+        if any(p in services.HTTPS_PORTS and s.is_https
+               for p, s in device.services.items()):
+            info.append(device)
+        elif _https_ports(device, TLS_OLD):
+            old.append(device)
+        elif _https_ports(device, TLS_FAILED):
+            failed.append(device)
+        else:
+            warn.append(device)
+    if not (warn or old or failed or info):
         return _good("dev.http_admin", title,
                      "No router, camera, NAS or printer offers its web page only on "
                      "plain HTTP.")
-    _mark(warn + info, "dev.http_admin")
+    _mark(warn + old + failed + info, "dev.http_admin")
     parts = []
     if warn:
         parts.append(f"only plain HTTP, no HTTPS: {describe_all(warn)}")
+    if old:
+        parts.append("HTTPS is offered but only with outdated encryption (TLS 1.0 or "
+                     "1.1, which browsers refuse): "
+                     + ", ".join(_describe_https(d, TLS_OLD) for d in old))
+    if failed:
+        parts.append("an HTTPS port is open but the secure connection failed, so there "
+                     "is no working HTTPS: "
+                     + ", ".join(_describe_https(d, TLS_FAILED) for d in failed))
     if info:
         parts.append(f"HTTP and HTTPS both offered: {describe_all(info)}")
     return _result(
-        "dev.http_admin", title, WARN if warn else INFO,
+        "dev.http_admin", title, WARN if (warn or old or failed) else INFO,
         "Web interface of a router, camera, NAS, printer or a page that asks for a "
         "login is reachable over plain HTTP. " + "; ".join(parts) + ".",
-        warn + info,
+        warn + old + failed + info,
         why="Plain HTTP sends the admin login and everything on the page without "
             "encryption, so anyone on the same network (or Wi-Fi) can read the "
             "password.",
         fix="Open the device's page with https:// instead, and in its settings turn "
             "on 'HTTPS only' or 'redirect HTTP to HTTPS' if it has that option. If "
-            "it has no HTTPS, update the firmware and do not log in from a shared "
-            "or guest network.")
+            "it has no HTTPS, or its HTTPS is outdated or does not work, update the "
+            "firmware and do not log in from a shared or guest network.")
+
+
+def _old_tls(devices):
+    title = "HTTPS with outdated encryption (TLS 1.0 or 1.1)"
+    hit = [d for d in devices if _https_ports(d, TLS_OLD)]
+    if not hit:
+        return _good("dev.old_tls", title,
+                     "No device offers HTTPS only with TLS 1.0 or 1.1.")
+    _mark(hit, "dev.old_tls")
+    return _result(
+        "dev.old_tls", title, WARN,
+        f"{plural(len(hit), 'device')} offer HTTPS only with outdated encryption (TLS "
+        f"1.0 or 1.1): {', '.join(_describe_https(d, TLS_OLD) for d in hit)}.",
+        hit,
+        why="TLS 1.0 and 1.1 are outdated encryption with known weaknesses. They were "
+            "formally retired in 2021 (RFC 8996) and current browsers refuse to open "
+            "such pages, so the device's web interface cannot be used safely over "
+            "HTTPS, and people fall back to plain HTTP. It usually means old firmware "
+            "that no longer gets security fixes.",
+        fix="Update the device's firmware (look for a newer version in its web "
+            "interface or on the maker's site). If the maker has no update, replace "
+            "the device, or at least keep it on a guest network and do not log in to "
+            "it from a shared network.",
+        ports={d.ip: _https_ports(d, TLS_OLD) for d in hit})
+
+
+def _tls_failed(devices):
+    title = "HTTPS port open but the secure connection failed"
+    hit = [d for d in devices if _https_ports(d, TLS_FAILED)]
+    if not hit:
+        return _good("dev.tls_failed", title,
+                     "No device has an HTTPS port that accepts connections but fails "
+                     "the TLS handshake.")
+    _mark(hit, "dev.tls_failed")
+    return _result(
+        "dev.tls_failed", title, INFO,
+        f"{plural(len(hit), 'device')} with an HTTPS port (443 or 8443) that is open "
+        f"but where the TLS handshake failed, so the encryption version is unknown: "
+        f"{', '.join(_describe_https(d, TLS_FAILED) for d in hit)}.",
+        hit,
+        why="The device accepts connections on the HTTPS port, but a secure connection "
+            "could not be set up. It may use outdated encryption (TLS 1.0 or 1.1) "
+            "that this tool could not identify (some computers cannot offer those "
+            "versions at all), have a broken HTTPS setting, or not speak HTTPS on "
+            "this port. It is not the same as 'no HTTPS': the device offers HTTPS, "
+            "but it does not work with a modern client.",
+        fix="Open the device's web interface and check its HTTPS settings and firmware "
+            "version. If browsers refuse its https:// page, update the firmware, or "
+            "replace the device if no update exists.",
+        ports={d.ip: _https_ports(d, TLS_FAILED) for d in hit})
 
 
 def _upnp(devices):
@@ -357,7 +440,7 @@ def check_devices(scan: DeviceScan, previous: dict | None = None) -> list[CheckR
             f"dev.note{number}", DEVICES, "Scan note", INFO, note, details={"devices": []}))
     results += [
         _telnet(devices), _ftp(devices), _smb(devices), _remote(devices),
-        _http_admin(devices), _upnp(devices), _tr069(devices), _unknown(devices),
+        _http_admin(devices), _old_tls(devices), _tls_failed(devices), _upnp(devices), _tr069(devices), _unknown(devices),
         _new(devices, previous, scan),
     ]
     for device in devices:

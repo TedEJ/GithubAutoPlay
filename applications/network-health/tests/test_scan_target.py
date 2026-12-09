@@ -158,7 +158,8 @@ def test_real_netio_refuses_before_a_socket_is_opened():
     for call in (lambda ip: io.connect(ip, 80, 1.0),
                  lambda ip: io.banner(ip, 21, 1.0, 1.0, 256),
                  lambda ip: io.http_head(ip, 80, 1.0, 1.0, 2048),
-                 lambda ip: io.tls_handshake(ip, 443, 1.0)):
+                 lambda ip: io.tls_handshake(ip, 443, 1.0),
+                 lambda ip: io.tls_legacy_handshake(ip, 443, 1.0)):
         for outside in ("8.8.8.8", "203.0.113.5", private_ip(300)):
             with pytest.raises(ScanRefused):
                 call(outside)

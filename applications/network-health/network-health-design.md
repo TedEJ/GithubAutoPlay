@@ -281,7 +281,7 @@ Before anything is sent the tool prints, on standard error, the subnet and the n
 | 22 | SSH | The same. | Remote login (encrypted). |
 | 23 | Telnet | The same; the telnet option bytes are removed. | Remote login without encryption. |
 | 80 | HTTP | One `HEAD / HTTP/1.0` request (no cookie, no login), reads the answer head, at most 2048 bytes, 2 s. | Web interface without encryption. |
-| 443 | HTTPS | A TLS handshake without checking the certificate (home devices use self-signed ones); nothing is sent after it, no request, no credentials. Only to learn that HTTPS is offered. | Web interface with encryption. |
+| 443 | HTTPS | A TLS handshake with a normal client (TLS 1.2 or newer) without checking the certificate (home devices use self-signed ones); nothing is sent after it, no request, no credentials. Only to learn whether HTTPS is offered and works. When it fails, one more handshake on a new connection, see 13.3.1. | Web interface with encryption. |
 | 445 | SMB | Connect only. | Windows file sharing. |
 | 554 | RTSP | Connect only. | Camera video stream. |
 | 1900 | UPnP (TCP) | Connect only. | UPnP (the main UPnP traffic is UDP, answered in step 2). |
@@ -290,9 +290,28 @@ Before anything is sent the tool prints, on standard error, the subnet and the n
 | 5900 | VNC | The same as port 21: waits for the banner. | Remote desktop. |
 | 7547 | TR-069 | Connect only. | The provider's router management. |
 | 8080 | HTTP | One `HEAD /` as for port 80. | Web interface on another port. |
-| 8443 | HTTPS | A TLS handshake as for port 443. | Web interface with encryption on another port. |
+| 8443 | HTTPS | A TLS handshake as for port 443, with the same single extra handshake. | Web interface with encryption on another port. |
 
-The list is `services.PORT_PLAN`. No login, no password guessing, no exploit, no UDP flood, nothing that changes a device, no retries. Text from the network (names, banners, Server headers) is cleaned before it is stored or printed: control characters, including the escape character of terminal commands, are replaced and the length is cut (`safe_text.py`).
+The list is `services.PORT_PLAN`. No login, no password guessing, no exploit, no UDP flood, nothing that changes a device, no retries (the one exception is the extra TLS handshake of 13.3.1). Text from the network (names, banners, Server headers) is cleaned before it is stored or printed: control characters, including the escape character of terminal commands, are replaced and the length is cut (`safe_text.py`).
+
+#### 13.3.1 HTTPS ports: ok, old, failed, closed (issue #159)
+
+For the HTTPS ports (443, 8443) the scan tells four cases apart. The result is the field `tls_status` of the service (and of `ProbeResult` in `netio.py`); `tls_version` keeps meaning "the version of a handshake that worked" and stays empty when no handshake worked.
+
+| `tls_status` | What happened | Version recorded |
+|--------------|---------------|------------------|
+| `ok` | The normal handshake (default client: TLS 1.2 or 1.3) worked. | `TLSv1.2` or `TLSv1.3` |
+| `old` | The normal handshake failed, and the one extra handshake (below) showed that the device speaks only TLS 1.0 or 1.1. | `TLSv1` or `TLSv1.1` |
+| `failed` | The port accepted the connection but no handshake worked, or the version could not be learned. | empty |
+| `closed` | The connection was refused or timed out. A closed port has no service entry, so it is absent from `services` and `open_ports`. | - |
+
+The extra handshake exists only to learn the version, so the report can say "outdated" instead of "no HTTPS":
+
+- It is made only when the normal handshake failed on an open port, at most once per HTTPS port, on a new connection. It is not made for `ok` or closed ports.
+- It uses a context made for this one call (never reused, never used for anything else): a client that allows TLS 1.0 and 1.1 (`minimum_version` TLSv1, ciphers `DEFAULT:@SECLEVEL=0`). The certificate is not checked and nothing is sent after the handshake. The warning of Python that these versions are deprecated is silenced for that setup only.
+- It is counted like any other operation: the scanner checks the deadline, calls the `ScanGuard` for the address, waits for the rate limit and checks the deadline again before it (`scanner._check_ports`, the same code as for the first handshake). If no time is left, the service is recorded as `failed` and the device as not fully checked. A normal handshake takes at most 4 s (connect 2 s, handshake 2 s) and so does the extra one, both below the 6 s of the longest single operation (13.4); the extra one never extends the 300 s limit.
+- If this computer's Python or OpenSSL cannot offer TLS 1.0 or 1.1 at all (`ssl.HAS_TLSv1` and `ssl.HAS_TLSv1_1` are both false, or setting the minimum version or the ciphers is refused), no extra connection is made and the port stays `failed` with an unknown version. The tool does not guess.
+- If the extra handshake negotiates TLS 1.2 or 1.3 (the normal one failed for another reason, for example weak ciphers or a broken certificate chain), the version is not "old": the port stays `failed`, and no warning about outdated TLS is made.
 
 ### 13.4 Limits and time
 
@@ -305,10 +324,10 @@ The list is `services.PORT_PLAN`. No login, no password guessing, no exploit, no
 | Devices checked at the same time | 16 (the ports of one device one after the other) |
 | Rate | operations of all workers start at least 0.02 s apart: at most 50 pings and at most 50 port checks per second |
 | One ping | waits 500 ms for the reply; the command is stopped after 6 s |
-| One port check | connect time-out 1 s; banner wait 1 s; HTTP wait 2 s; TLS time-out 2 s |
+| One port check | connect time-out 1 s; banner wait 1 s; HTTP wait 2 s; TLS time-out 2 s (an HTTPS port whose handshake fails gets one more TLS check of the same size, counted as its own operation, see 13.3.1) |
 | mDNS and SSDP | sent 2 times, 2 s of listening after each, at most 512 answers |
 
-Expected time on a /24 at home: ping sweep 10 to 30 s (an address that does not answer can take about 3 s while Windows asks for its ARP answer, 32 at a time), mDNS and SSDP 4 s, port checks a few seconds per device (a closed port answers at once; a filtered port takes 1 s; 16 devices in parallel). Typically one to two minutes in all. The test `test_full_slash_24_scan_ends_within_the_time_limit` runs a full /24 with 60 devices through the fake layer and a fake clock, charging the slowest answers a network can give (every dead address 3 s, every port filtered, 2 s per port check); it ends after about 137 simulated seconds, and the test requires at most 300. Two more tests cut the sweep and the port checks short with one worker, to show that the limit is enforced and the scan is marked incomplete. The time limit applies to the device scan; the passive checks before it (about a minute) are not part of it.
+Expected time on a /24 at home: ping sweep 10 to 30 s (an address that does not answer can take about 3 s while Windows asks for its ARP answer, 32 at a time), mDNS and SSDP 4 s, port checks a few seconds per device (a closed port answers at once; a filtered port takes 1 s; 16 devices in parallel). Typically one to two minutes in all. The test `test_full_slash_24_scan_ends_within_the_time_limit` runs a full /24 with 60 devices through the fake layer and a fake clock, charging the slowest answers a network can give (every dead address 3 s, every port filtered, 2 s per port check); it ends after about 137 simulated seconds, and the test requires at most 300. Two more tests cut the sweep and the port checks short with one worker, to show that the limit is enforced and the scan is marked incomplete. The extra TLS handshake has its own such tests: `test_full_slash_24_scan_with_failing_https_everywhere_ends_within_the_time_limit` (60 devices, both HTTPS ports failing, two extra handshakes per device, still complete and under 300 s), `test_extra_handshakes_do_not_push_a_busy_scan_past_the_limit` and `test_the_extra_handshake_is_cut_by_the_time_limit_and_the_port_stays_failed`. The time limit applies to the device scan; the passive checks before it (about a minute) are not part of it.
 
 ### 13.5 Names, vendors and kinds
 
@@ -333,7 +352,9 @@ Each rule gives one result in the area **Devices** with a status, a "Why" and a 
 | FTP open (`dev.ftp`) | warn | port 21 open | Passwords and files without encryption. |
 | SMB on a device that is not a known file server (`dev.smb`) | warn | port 445 open and the device is not a known file server (13.5) | Shares and a spreading route for ransomware and worms. |
 | Remote desktop or VNC open (`dev.remote`) | warn | port 3389 or 5900 open | Full control for anyone with the password; common target. |
-| Admin page on plain HTTP (`dev.http_admin`) | warn; info when HTTPS is offered as well | a router (the gateway), camera, NAS, printer (including HP, kind "computer or a printer"), or any page that asks for a login (WWW-Authenticate) answers HTTP on 80, 5000 or 8080 without redirecting to https:// | The admin password travels unencrypted. |
+| Admin page on plain HTTP (`dev.http_admin`) | warn; info when a working HTTPS is offered as well | a router (the gateway), camera, NAS, printer (including HP, kind "computer or a printer"), or any page that asks for a login (WWW-Authenticate) answers HTTP on 80, 5000 or 8080 without redirecting to https:// | The admin password travels unencrypted. The text names the real HTTPS situation of each device: "only plain HTTP, no HTTPS" only when no HTTPS port is open; "HTTPS is offered but only with outdated encryption (TLS 1.0 or 1.1, which browsers refuse)"; "an HTTPS port is open but the secure connection failed, so there is no working HTTPS"; or "HTTP and HTTPS both offered" (the only case that is info). |
+| HTTPS with outdated encryption (`dev.old_tls`) | warn | an HTTPS port (443 or 8443) whose normal handshake failed and that speaks only TLS 1.0 or 1.1 (`tls_status` `old`), for any device | TLS 1.0 and 1.1 are outdated (retired by RFC 8996 in 2021) and browsers refuse them; it usually means old firmware. Fix: update the firmware, or replace the device if there is no update. |
+| HTTPS port open but the secure connection failed (`dev.tls_failed`) | info | an HTTPS port accepts the connection but no handshake worked and the version is unknown (`tls_status` `failed`), for any device | HTTPS is offered but does not work with a modern client; the tool cannot tell whether the cause is outdated encryption, a broken setup or another service on the port. Fix: check the web interface of the device (HTTPS settings, firmware). |
 | UPnP answering (`dev.upnp`) | warn when the router answers; otherwise info | a device answers the SSDP search | UPnP lets programs open router ports without a password; other devices announce themselves. |
 | TR-069 reachable (`dev.tr069`) | warn | port 7547 open | The provider's management port, reachable from the whole LAN. |
 | Unknown devices (`dev.unknown`) | info | no name from mDNS and no vendor in the list (the gateway is left out) | May be a guest or something that should not be there. The list is short, so a real device can be missing; private MAC addresses are named. |
@@ -344,7 +365,7 @@ Also, one result "Devices found" (good, or info when none were found, with the u
 
 ### 13.7 Report, JSON and snapshots
 
-- The text report gets a **Devices** section after the findings: a table with IP, MAC, name, vendor (with "probably <kind>"), open ports (with service names) and hazards, and a note that the vendor and type are guesses and that only IPv4 is scanned. The findings are in the normal ranked list, in the area Devices.
-- `--json` adds `"mode": "active"`, `"scan"` (subnet, adapter, counts, ports, complete, what was cut short, notes) and `"devices"` (the same fields as the table plus banners, Server headers and the rule ids in `hazards`).
+- The text report gets a **Devices** section after the findings: a table with IP, MAC, name, vendor (with "probably <kind>"), open ports (with service names; an HTTPS port is marked "outdated TLS" or "TLS handshake failed" when it is) and hazards, and a note that the vendor and type are guesses and that only IPv4 is scanned. The findings are in the normal ranked list, in the area Devices.
+- `--json` adds `"mode": "active"`, `"scan"` (subnet, adapter, counts, ports, complete, what was cut short, notes) and `"devices"` (the same fields as the table plus banners, Server headers and the rule ids in `hazards`). Each entry of a device's `services` has `tls_version` (empty unless a handshake worked; old versions included) and, new in #159, `tls_status` (`ok`, `old` or `failed` for an HTTPS port; empty for other ports; a closed port has no entry). The results `dev.old_tls` and `dev.tls_failed` carry `details.devices` and `details.ports` (a map from address to its HTTPS ports). Readers that only look at `tls_version` keep working; the one change is that `tls_version` can now hold `TLSv1` or `TLSv1.1` for an old device whose handshake was recorded as empty before.
 - `--save` writes the same into the snapshot in `local-data/`. The next `--active` run compares with the newest snapshot of the same subnet that holds devices, by MAC address. Snapshots stay in the git-ignored `local-data/`; the report goes to the screen.
 - "Contacted in this run" names the subnet and the two multicast groups.

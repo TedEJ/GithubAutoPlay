@@ -4,6 +4,25 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
+# What the active scan learned about an HTTPS port (443, 8443). A closed port
+# has no ServiceInfo at all; TLS_CLOSED is only the answer of the network layer.
+TLS_OK = "ok"          # a TLS handshake worked with a modern client (TLS 1.2 or 1.3)
+TLS_OLD = "old"        # modern handshake failed; the device speaks TLS 1.0 or 1.1 only
+TLS_FAILED = "failed"  # port open, handshake failed, version unknown
+TLS_CLOSED = "closed"  # the TCP connection was refused or timed out
+TLS_STATUSES = (TLS_OK, TLS_OLD, TLS_FAILED, TLS_CLOSED)
+
+# Versions that browsers refuse and that are broken or outdated.
+OLD_TLS_VERSIONS = ("SSLv2", "SSLv3", "TLSv1", "TLSv1.1")
+
+
+def classify_tls_version(version: str) -> str:
+    """TLS_OLD for TLS 1.1 and older, TLS_OK for anything else that has a
+    version, TLS_FAILED when there is none."""
+    if not version:
+        return TLS_FAILED
+    return TLS_OLD if version in OLD_TLS_VERSIONS else TLS_OK
+
 
 @dataclass
 class ServiceInfo:
@@ -16,7 +35,13 @@ class ServiceInfo:
     http_server: str = ""       # the Server header
     http_location: str = ""     # the Location header of a redirect
     http_auth: bool = False     # the page asks for a login (WWW-Authenticate)
-    tls_version: str = ""       # set when a TLS handshake worked (HTTPS offered)
+    tls_version: str = ""       # set when a TLS handshake worked (also an old version)
+    tls_status: str = ""        # HTTPS ports only: ok, old or failed (see TLS_*)
+
+    def __post_init__(self) -> None:
+        # A version without a status (older callers) is classified from the version.
+        if self.tls_version and not self.tls_status:
+            self.tls_status = classify_tls_version(self.tls_version)
 
     @property
     def is_http(self) -> bool:
@@ -24,7 +49,14 @@ class ServiceInfo:
 
     @property
     def is_https(self) -> bool:
-        return bool(self.tls_version)
+        """HTTPS that a modern client can use (TLS 1.2 or 1.3)."""
+        return self.tls_status == TLS_OK
+
+    @property
+    def https_offered(self) -> bool:
+        """The HTTPS port accepted a connection, whether or not the secure
+        connection worked."""
+        return self.tls_status in (TLS_OK, TLS_OLD, TLS_FAILED)
 
 
 @dataclass
