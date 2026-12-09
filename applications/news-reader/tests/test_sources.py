@@ -10,18 +10,21 @@ from urllib.parse import urlparse
 
 import pytest
 
-from newsreader.build import BuildError, distinct_feed_urls, validate_sources
+from newsreader.build import BuildError, distinct_feed_urls, feed_max_age, feed_max_items, feed_url, validate_sources
+from tests.fakes import NOW
 
 ROOT = Path(__file__).resolve().parent.parent
 METHODS = {"feed", "categoryFilter", "keywordFilter"}
 FETCHED_BY = {"build", "browser"}
 ID_ORDER = ["svt", "sveriges-radio", "riksdagen"]
-TOPIC_IDS = ["all-news", "politics", "nature", "ai"]
+TOPIC_IDS = ["all-news", "politics", "nature", "ai", "new-laws"]
 SR_URL = "https://api.sr.se/api/rss/program/83"
 SVT_ALL = "https://www.svt.se/nyheter/rss.xml"
 SVT_INRIKES = "https://www.svt.se/nyheter/inrikes/rss.xml"
 RIKSDAGEN_URL = ("https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc"
                  "&utformat=rss&a=s&sz=50")
+RIKSDAGEN_SFS_BASE = ("https://data.riksdagen.se/dokumentlista/?doktyp=sfs&sort=datum&sortorder=desc"
+                      "&utformat=rss&a=s&sz=500")
 
 
 @pytest.fixture(scope="module")
@@ -44,16 +47,16 @@ def test_version(config):
     assert config["version"] == 2
 
 
-def test_topics_are_the_four_topics_in_order(config):
+def test_topics_are_the_five_topics_in_order(config):
     assert [t["id"] for t in config["topics"]] == TOPIC_IDS
-    assert [t["label"] for t in config["topics"]] == ["Alla nyheter", "Politik", "Natur", "AI"]
+    assert [t["label"] for t in config["topics"]] == ["Alla nyheter", "Politik", "Natur", "AI", "Nya lagar"]
 
 
 def test_keyword_file_names_follow_the_name_rule(config):
     # R14.1: only the shape of the name; the files nature-keywords.json and ai-keywords.json
     # come with F4 and are checked from F5.
     for topic in config["topics"]:
-        if topic["id"] == "all-news":
+        if topic["id"] in ("all-news", "new-laws"):  # no keyword file: only `feed` entries use them (R17.1)
             assert "keywords" not in topic
         else:
             assert topic["keywords"] == topic["id"] + "-keywords.json"
@@ -91,7 +94,7 @@ def test_each_feed_has_a_known_topic_a_method_and_an_https_url(sources):
             assert f["topic"] in TOPIC_IDS
             assert f["method"] in METHODS
             assert urlparse(f["url"]).scheme == "https"
-            if f["topic"] == "all-news":
+            if f["topic"] in ("all-news", "new-laws"):
                 assert f["method"] == "feed"
 
 
@@ -116,7 +119,7 @@ def test_sveriges_radio_is_browser_fetched_and_not_stored(sources):
     assert sr["fetchedBy"] == "browser"
     assert sr["storageAllowed"] is False
     feeds = feeds_of(sources, "sveriges-radio")
-    assert list(feeds) == TOPIC_IDS  # program 83 serves all four topics (D27)
+    assert list(feeds) == TOPIC_IDS[:4]  # program 83 serves the four topics with keyword lists (D27); no Nya lagar
     assert {f["url"] for f in feeds.values()} == {SR_URL}
     assert feeds["all-news"]["method"] == "feed"
     assert {feeds[t]["method"] for t in ("politics", "nature", "ai")} == {"keywordFilter"}
@@ -127,18 +130,18 @@ def test_svt_is_collected_by_the_build(sources):
     assert svt["fetchedBy"] == "build"
     assert svt["storageAllowed"] is True
     feeds = feeds_of(sources, "svt")
-    assert list(feeds) == TOPIC_IDS
+    assert list(feeds) == TOPIC_IDS[:4]  # no Nya lagar: only Riksdagen offers it (D45)
     assert feeds["all-news"]["url"] == SVT_ALL and feeds["all-news"]["method"] == "feed"
     assert feeds["politics"]["url"] == SVT_INRIKES and feeds["politics"]["method"] == "keywordFilter"
     for topic in ("nature", "ai"):
         assert feeds[topic]["url"] == SVT_ALL and feeds[topic]["method"] == "keywordFilter"
 
 
-def test_riksdagen_is_a_disabled_build_source_with_three_feeds_on_one_address(sources):
-    # R16.1, R16.2, R16.9: switched off again by the owner (D41); F7 only added the credit text on the page.
+def test_riksdagen_is_an_enabled_build_source_with_four_feeds_on_two_addresses(sources):
+    # R16.1, R16.2, R16.9 (D41 reversed by the owner on 2026-12-09, D48), R20.2: the SFS feed for Nya lagar.
     rd = next(s for s in sources if s["id"] == "riksdagen")
     assert rd["name"] == "Riksdagen"
-    assert rd["enabled"] is False
+    assert rd["enabled"] is True
     assert rd["fetchedBy"] == "build"
     assert rd["storageAllowed"] is True
     assert rd["homepage"] == "https://www.riksdagen.se/"
@@ -147,25 +150,44 @@ def test_riksdagen_is_a_disabled_build_source_with_three_feeds_on_one_address(so
     assert rd["credit"] == "Källa: Sveriges riksdag"
     assert rd["timeZone"] == "Europe/Stockholm"
     feeds = feeds_of(sources, "riksdagen")
-    assert list(feeds) == ["all-news", "politics", "ai"]  # no nature (D24)
-    assert {f["url"] for f in feeds.values()} == {RIKSDAGEN_URL}
+    assert list(feeds) == ["all-news", "politics", "ai", "new-laws"]  # no nature (D24)
+    assert {feeds[t]["url"] for t in ("all-news", "politics", "ai")} == {RIKSDAGEN_URL}
     assert "doktyp=prop,bet&" in RIKSDAGEN_URL and "sz=50" in RIKSDAGEN_URL  # D38: no motions
     assert feeds["all-news"]["method"] == "feed" and "matchOn" not in feeds["all-news"]
     assert feeds["politics"]["method"] == "feed" and "matchOn" not in feeds["politics"]
     assert feeds["ai"]["method"] == "keywordFilter" and feeds["ai"]["matchOn"] == "title"
+    # The laws: all SFS documents issued in the last 12 months, the dates added by the build (D46, D47).
+    laws = feeds["new-laws"]
+    assert laws["method"] == "feed" and laws["url"] == RIKSDAGEN_SFS_BASE
+    assert "from=" not in laws["url"] and "tom=" not in laws["url"]
+    assert laws["dateWindowDays"] == 365 and laws["maxAgeDays"] == 366 and laws["maxItems"] == 500
+    # Only the laws feed has the new fields; every other feed keeps the defaults (R20.4).
+    for entry in sources:
+        for f in entry["feeds"]:
+            if f is not laws:
+                assert not {"dateWindowDays", "maxAgeDays", "maxItems"} & set(f)
+
+
+def test_only_riksdagen_offers_nya_lagar(sources):
+    offering = [s["id"] for s in sources if any(f["topic"] == "new-laws" for f in s["feeds"])]
+    assert offering == ["riksdagen"]
 
 
 def test_the_real_file_is_valid_and_costs_two_svt_requests_and_one_sveriges_radio_request(config):
     validate_sources(config)
     by_id = {s["id"]: s for s in config["sources"]}
-    all_topics = tuple(TOPIC_IDS)
+    all_topics = tuple(TOPIC_IDS[:4])
     assert distinct_feed_urls(by_id["svt"], all_topics) == [SVT_ALL, SVT_INRIKES]
     assert distinct_feed_urls(by_id["sveriges-radio"], all_topics) == [SR_URL]
     # From F5 the build evaluates all four topics: two SVT feed requests (R15.1).
     assert distinct_feed_urls(by_id["svt"]) == [SVT_ALL, SVT_INRIKES]
-    # R16.3: the three Riksdagen entries cost one request.
-    assert distinct_feed_urls(by_id["riksdagen"]) == [RIKSDAGEN_URL]
-    assert distinct_feed_urls(by_id["riksdagen"], all_topics) == [RIKSDAGEN_URL]
+    # R16.3: the three news entries cost one request; the laws are a second one, with the dates of the run (R20.3).
+    sfs = RIKSDAGEN_SFS_BASE + "&from=2025-11-13&tom=2026-11-13"
+    assert distinct_feed_urls(by_id["riksdagen"], ("all-news", "politics", "ai"), NOW) == [RIKSDAGEN_URL]
+    assert distinct_feed_urls(by_id["riksdagen"], None, NOW) == [RIKSDAGEN_URL, sfs]
+    assert distinct_feed_urls(by_id["riksdagen"], all_topics + ("new-laws",), NOW) == [RIKSDAGEN_URL, sfs]
+    with pytest.raises(ValueError):  # a dated address cannot be made without "now"
+        distinct_feed_urls(by_id["riksdagen"])
 
 
 def test_shared_cases_has_the_expected_sections():
@@ -191,6 +213,10 @@ def sr(data):
     return data["sources"][1]
 
 
+def rd(data):
+    return data["sources"][2]
+
+
 def swap(data, index, **fields):
     data["topics"][index] = {**data["topics"][index], **fields}
 
@@ -213,6 +239,28 @@ INVALID = {
     "keywords in capitals": (lambda d: swap(d, 2, keywords="Nature-keywords.json"), "keywords must be"),
     "keywords not text": (lambda d: swap(d, 2, keywords=7), "keywords must be"),
     "all-news with keywords": (lambda d: swap(d, 0, keywords="all-news-keywords.json"), "must not have keywords"),
+    "new-laws with keywords": (lambda d: swap(d, 4, keywords="new-laws-keywords.json"), "must not have keywords"),
+    "keywordFilter on new-laws": (lambda d: rd(d)["feeds"][3].update(method="keywordFilter"), "new-laws only uses"),
+    "categoryFilter on new-laws": (lambda d: rd(d)["feeds"][3].update(method="categoryFilter"), "new-laws only uses"),
+    "dateWindowDays 0": (lambda d: rd(d)["feeds"][3].update(dateWindowDays=0), "dateWindowDays must be a whole number"),
+    "dateWindowDays too large": (lambda d: rd(d)["feeds"][3].update(dateWindowDays=3661), "dateWindowDays must be"),
+    "dateWindowDays as text": (lambda d: rd(d)["feeds"][3].update(dateWindowDays="365"), "dateWindowDays must be"),
+    "dateWindowDays as a float": (lambda d: rd(d)["feeds"][3].update(dateWindowDays=365.0), "dateWindowDays must be"),
+    "dateWindowDays true": (lambda d: rd(d)["feeds"][3].update(dateWindowDays=True), "dateWindowDays must be"),
+    "dateWindowDays with from in the url": (lambda d: rd(d)["feeds"][3].update(
+        url=RIKSDAGEN_SFS_BASE + "&from=2020-01-01"), "must not have them"),
+    "dateWindowDays with tom in the url": (lambda d: rd(d)["feeds"][3].update(
+        url=RIKSDAGEN_SFS_BASE + "&tom=2020-01-01"), "must not have them"),
+    "maxAgeDays 0": (lambda d: rd(d)["feeds"][3].update(maxAgeDays=0), "maxAgeDays must be"),
+    "maxAgeDays negative": (lambda d: rd(d)["feeds"][3].update(maxAgeDays=-1), "maxAgeDays must be"),
+    "maxAgeDays as text": (lambda d: rd(d)["feeds"][3].update(maxAgeDays="7"), "maxAgeDays must be"),
+    "maxItems 0": (lambda d: rd(d)["feeds"][3].update(maxItems=0), "maxItems must be"),
+    "maxItems too large": (lambda d: rd(d)["feeds"][3].update(maxItems=501), "maxItems must be"),
+    "maxItems as a float": (lambda d: rd(d)["feeds"][3].update(maxItems=20.5), "maxItems must be"),
+    "maxItems null": (lambda d: rd(d)["feeds"][3].update(maxItems=None), "maxItems must be"),
+    "dateWindowDays on a browser feed": (lambda d: sr(d)["feeds"][0].update(dateWindowDays=30), "build sources only"),
+    "maxAgeDays on a browser feed": (lambda d: sr(d)["feeds"][0].update(maxAgeDays=30), "build sources only"),
+    "maxItems on a browser feed": (lambda d: sr(d)["feeds"][0].update(maxItems=30), "build sources only"),
     "no feeds": (lambda d: svt(d).pop("feeds"), "feeds must be a non-empty list"),
     "empty feeds": (lambda d: svt(d).update(feeds=[]), "feeds must be a non-empty list"),
     "old key politics-sweden only": (lambda d: (svt(d).pop("feeds"), svt(d).update(
@@ -321,3 +369,32 @@ def test_a_source_may_leave_out_topics(config):
 
 def test_feed_entries_may_share_a_url(config):
     assert validate_sources(copy.deepcopy(config))  # SVT and Sveriges Radio already do (R14.4)
+
+
+# ---- the per-feed fields dateWindowDays, maxAgeDays and maxItems (R20.3, R20.4) --------------------
+
+def test_the_feed_fields_are_accepted_and_have_defaults_without_them(config):
+    data = mutated(config, lambda d: svt(d)["feeds"][1].update(dateWindowDays=1, maxAgeDays=3660, maxItems=500))
+    assert validate_sources(data)
+    plain = {"topic": "politics", "method": "feed", "url": SVT_INRIKES}
+    assert feed_max_age(plain).days == 7 and feed_max_items(plain) == 20  # R5.1, R5.2 unchanged
+    assert feed_url(plain) == SVT_INRIKES  # no `now` needed without dateWindowDays
+    assert feed_max_age({"maxAgeDays": 366}).days == 366 and feed_max_items({"maxItems": 500}) == 500
+
+
+def test_feed_url_adds_the_dates_of_the_run_in_stockholm_time():
+    from datetime import datetime, timezone
+    laws = {"topic": "new-laws", "method": "feed", "url": RIKSDAGEN_SFS_BASE, "dateWindowDays": 365}
+    # 2026-11-13 12:00 UTC is 13:00 in Stockholm: today is 2026-11-13, a year back is 2025-11-13.
+    assert feed_url(laws, NOW) == RIKSDAGEN_SFS_BASE + "&from=2025-11-13&tom=2026-11-13"
+    # 23:30 UTC on 30 Nov is already 1 Dec in Stockholm (R20.3: the dates are Swedish dates).
+    late = datetime(2026, 11, 30, 23, 30, tzinfo=timezone.utc)
+    assert feed_url(laws, late) == RIKSDAGEN_SFS_BASE + "&from=2025-12-01&tom=2026-12-01"
+    # A leap day inside the window counts as a day: 365 days before 2028-03-01 is 2027-03-02.
+    leap = datetime(2028, 3, 1, 10, 0, tzinfo=timezone.utc)
+    assert feed_url(laws, leap) == RIKSDAGEN_SFS_BASE + "&from=2027-03-02&tom=2028-03-01"
+    # An address without a query gets a `?`.
+    bare = {"topic": "new-laws", "method": "feed", "url": "https://data.riksdagen.se/x", "dateWindowDays": 7}
+    assert feed_url(bare, NOW) == "https://data.riksdagen.se/x?from=2026-11-06&tom=2026-11-13"
+    with pytest.raises(ValueError):
+        feed_url(laws)

@@ -4,7 +4,8 @@
     { "id": "all-news", "label": "Alla nyheter" },
     { "id": "politics", "label": "Politik", "keywords": "politics-keywords.json" },
     { "id": "nature", "label": "Natur", "keywords": "nature-keywords.json" },
-    { "id": "ai", "label": "AI", "keywords": "ai-keywords.json" }
+    { "id": "ai", "label": "AI", "keywords": "ai-keywords.json" },
+    { "id": "new-laws", "label": "Nya lagar" }
   ],
   "sources": [
     {
@@ -40,7 +41,7 @@
     {
       "id": "riksdagen",
       "name": "Riksdagen",
-      "enabled": false,
+      "enabled": true,
       "fetchedBy": "build",
       "storageAllowed": true,
       "homepage": "https://www.riksdagen.se/",
@@ -51,7 +52,8 @@
       "feeds": [
         { "topic": "all-news", "method": "feed", "url": "https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc&utformat=rss&a=s&sz=50" },
         { "topic": "politics", "method": "feed", "url": "https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc&utformat=rss&a=s&sz=50" },
-        { "topic": "ai", "method": "keywordFilter", "matchOn": "title", "url": "https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc&utformat=rss&a=s&sz=50" }
+        { "topic": "ai", "method": "keywordFilter", "matchOn": "title", "url": "https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc&utformat=rss&a=s&sz=50" },
+        { "topic": "new-laws", "method": "feed", "url": "https://data.riksdagen.se/dokumentlista/?doktyp=sfs&sort=datum&sortorder=desc&utformat=rss&a=s&sz=500", "dateWindowDays": 365, "maxAgeDays": 366, "maxItems": 500 }
       ]
     }
   ]

@@ -39,6 +39,7 @@ TOPICS = [
     {"id": "politics", "label": "Politik", "keywords": "politics-keywords.json"},
     {"id": "nature", "label": "Natur", "keywords": "nature-keywords.json"},
     {"id": "ai", "label": "AI", "keywords": "ai-keywords.json"},
+    {"id": "new-laws", "label": "Nya lagar"},
 ]
 
 
@@ -95,9 +96,11 @@ class FakeFetch:
 
     def __call__(self, url, allowed_hosts):
         self.calls.append(url)
-        if url not in self.responses:
+        key = url if url in self.responses else next(
+            (k for k in self.responses if k.endswith("*") and url.startswith(k[:-1])), None)  # "prefix*" key
+        if key is None:
             raise FetchError("status", "HTTP status 404", 404)
-        response = self.responses[url]
+        response = self.responses[key]
         if callable(response):
             response = response(url)
         if isinstance(response, Exception):
@@ -105,3 +108,30 @@ class FakeFetch:
         return response
 
 
+# --- Riksdagen as in the project's own sources.json (R16, R20) ---------------------------------
+
+RIKSDAGEN_ROBOTS = "https://data.riksdagen.se/robots.txt"
+RIKSDAGEN_NEWS_URL = ("https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc"
+                      "&utformat=rss&a=s&sz=50")
+RIKSDAGEN_SFS_BASE = ("https://data.riksdagen.se/dokumentlista/?doktyp=sfs&sort=datum&sortorder=desc"
+                      "&utformat=rss&a=s&sz=500")
+
+
+def riksdagen_sfs_url(now=NOW):
+    """The address of the SFS feed that the build requests at `now` (R20.3): `dateWindowDays` 365,
+    dates in Europe/Stockholm."""
+    from zoneinfo import ZoneInfo
+    from datetime import timedelta
+    today = now.astimezone(ZoneInfo("Europe/Stockholm")).date()
+    return "%s&from=%s&tom=%s" % (RIKSDAGEN_SFS_BASE, (today - timedelta(days=365)).isoformat(), today.isoformat())
+
+
+def riksdagen_responses(now=NOW):
+    """Responses for the real Riksdagen entry: robots.txt 404 (no rules) and one invented item per
+    feed address, so a build with the project's own sources.json can run without a network."""
+    stamp = now.strftime("%a, %d %b %Y %H:%M:%S GMT")
+    news = rss(("Påhittad proposition", "/sv/dokument-och-lagar/dokument/proposition/x_1", stamp))
+    laws = rss(("Lag (2026:9999) om något påhittat", "/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-9999/", stamp))
+    return {RIKSDAGEN_ROBOTS: FetchError("status", "HTTP status 404", 404),
+            RIKSDAGEN_NEWS_URL: news.replace(b"news.example.invalid", b"www.riksdagen.se"),
+            riksdagen_sfs_url(now): laws.replace(b"news.example.invalid", b"www.riksdagen.se")}

@@ -46,8 +46,9 @@ DEFAULT_PATH = APP_DIR / "politics-keywords.json"
 
 VERSION = 2
 # R13.1: all topic ids in their fixed order; every topic but `all-news` has a keyword file.
-TOPIC_ORDER = ("all-news", "politics", "nature", "ai")
-KEYWORD_TOPICS = tuple(t for t in TOPIC_ORDER if t != "all-news")
+TOPIC_ORDER = ("all-news", "politics", "nature", "ai", "new-laws")
+# The topics with a keyword file (R17.1, D45): `all-news` and `new-laws` have none and use the method `feed` only.
+KEYWORD_TOPICS = ("politics", "nature", "ai")
 
 
 def keyword_file_name(topic):

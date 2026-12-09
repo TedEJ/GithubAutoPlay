@@ -7,13 +7,16 @@ import app from "../app.js";
 
 const SITE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = path.join(SITE, "..");
-const realSources = JSON.parse(fs.readFileSync(path.join(ROOT, "sources.json"), "utf8"));
+// The project's own sources.json: Riksdagen is switched on (the owner reversed D41 on 2026-12-09, D48) and
+// offers Nya lagar (D45).
+const realFile = JSON.parse(fs.readFileSync(path.join(ROOT, "sources.json"), "utf8"));
 
 const NOW = Date.parse("2026-11-13T13:30:00Z");
-// The project's own sources.json has Riksdagen switched off (owner decision D41, certificate chain problem).
-// The tests of the Riksdagen code paths use a copy with the entry enabled.
-const riksdagenOn = JSON.parse(JSON.stringify(realSources));
-riksdagenOn.sources.find((s) => s.id === "riksdagen").enabled = true;
+const riksdagenOn = realFile;
+// The tests of SVT and Sveriges Radio alone use a copy of the real file with the Riksdagen entry switched off
+// (then nobody offers Nya lagar, so the page lists four topics, as before F7).
+const realSources = JSON.parse(JSON.stringify(realFile));
+realSources.sources.find((s) => s.id === "riksdagen").enabled = false;
 const SOURCES = app.validateSources(realSources);
 const SOURCES_ON = app.validateSources(riksdagenOn);
 const SVT = SOURCES.find((s) => s.id === "svt");
@@ -44,8 +47,8 @@ function newsFile(overrides = {}) {
 // ---------------------------------------------------------------- sources
 
 test("validateSources keeps enabled sources and only the fields the page uses", () => {
-  assert.deepEqual(SOURCES.map((s) => s.id), ["svt", "sveriges-radio"]); // Riksdagen is off in the real file (D41)
-  assert.deepEqual(SOURCES_ON.map((s) => s.id), ["svt", "sveriges-radio", "riksdagen"]);
+  assert.deepEqual(SOURCES.map((s) => s.id), ["svt", "sveriges-radio"]); // the copy with Riksdagen switched off
+  assert.deepEqual(SOURCES_ON.map((s) => s.id), ["svt", "sveriges-radio", "riksdagen"]); // the real file
   assert.deepEqual(Object.keys(SVT).sort(), ["allowedHosts", "feeds", "fetchedBy", "id", "name"]);
   assert.equal("method" in SVT, false, "no method of its own any more");
   const off = JSON.parse(JSON.stringify(riksdagenOn));
@@ -53,9 +56,9 @@ test("validateSources keeps enabled sources and only the fields the page uses", 
   assert.deepEqual(app.validateSources(off).map((s) => s.id), ["svt", "riksdagen"]);
 });
 
-test("validateSources: the real Riksdagen entry is switched off (D41) and left out; an enabled copy is read", () => {
-  const raw = realSources.sources.find((s) => s.id === "riksdagen");
-  assert.equal(raw.enabled, false);
+test("validateSources: the real Riksdagen entry is switched on (D48) and read; a disabled copy is left out", () => {
+  const raw = realFile.sources.find((s) => s.id === "riksdagen");
+  assert.equal(raw.enabled, true);
   assert.equal(SOURCES.some((s) => s.id === "riksdagen"), false);
   assert.deepEqual(raw.linkHosts, ["www.riksdagen.se"]);
   assert.equal(raw.timeZone, "Europe/Stockholm");
@@ -68,7 +71,8 @@ test("validateSources: the real Riksdagen entry is switched off (D41) and left o
   assert.equal(riksdagen.credit, "Källa: Sveriges riksdag");
   assert.deepEqual(riksdagen.feeds, [
     { topic: "all-news", method: "feed" }, { topic: "politics", method: "feed" },
-    { topic: "ai", method: "keywordFilter", matchOn: "title" }]); // no Natur (D24); matchOn is kept for F8
+    { topic: "ai", method: "keywordFilter", matchOn: "title" },
+    { topic: "new-laws", method: "feed" }]); // no Natur (D24); matchOn is kept for F8; Nya lagar (D45), no date fields
   assert.deepEqual(riksdagen.allowedHosts, ["riksdagen.se"]);
 });
 
@@ -158,7 +162,7 @@ test("validateSources: a source without a politics entry still has its other fee
   }
 });
 
-test("validateSources: the real file gives SVT and Sveriges Radio as before F3, with their topics, and nothing else", () => {
+test("validateSources: the real file gives SVT and Sveriges Radio as before F3, with their topics, and no Nya lagar", () => {
   const all = [{ topic: "all-news", method: "feed" }];
   assert.deepEqual(SOURCES, [
     { id: "svt", name: "SVT", fetchedBy: "build", allowedHosts: ["svt.se"],
@@ -173,7 +177,8 @@ test("validateSources: the real file gives SVT and Sveriges Radio as before F3, 
 
 test("readTopicList: the known topics in the order of R13.1 with their labels, nothing else", () => {
   assert.deepEqual(app.readTopicList(realSources).map((t) => t.id + "=" + t.label),
-    ["all-news=Alla nyheter", "politics=Politik", "nature=Natur", "ai=AI"]);
+    ["all-news=Alla nyheter", "politics=Politik", "nature=Natur", "ai=AI", "new-laws=Nya lagar"]);
+  assert.equal("keywords" in app.readTopicList(realSources).find((t) => t.id === "new-laws"), false, "no keyword file");
   const messy = { topics: [{ id: "ai", label: "AI" }, { id: "sport", label: "Sport" }, { id: "politics" },
     { id: "all-news", label: "Alla" }, null, 5] };
   assert.deepEqual(app.readTopicList(messy), [{ id: "all-news", label: "Alla" }, { id: "ai", label: "AI" }]);
@@ -272,7 +277,7 @@ test("validateNews limits the number of items and cleans the source statuses", (
   const data = newsFile();
   const base = data.items[0];
   data.items = [];
-  for (let i = 0; i < 600; i++) data.items.push({ ...base, url: "https://www.svt.se/a/" + i });
+  for (let i = 0; i < 1100; i++) data.items.push({ ...base, url: "https://www.svt.se/a/" + i });
   data.sources = [
     { id: "svt", status: "error", lastSuccess: "2026-11-13T09:00:00Z", itemCount: 3, message: "fetch failed: timeout" },
     { id: "svt", status: "weird" },
@@ -280,7 +285,7 @@ test("validateNews limits the number of items and cleans the source statuses", (
     "x",
   ];
   const news = app.validateNews(data, SOURCES, NOW);
-  assert.equal(news.items.length, 500);
+  assert.equal(news.items.length, 1000); // room for 500 laws and the other items (R20.7)
   assert.deepEqual(news.sources, [{
     id: "svt", name: "SVT", status: "error", lastSuccess: "2026-11-13T09:00:00Z", itemCount: 3,
     message: "fetch failed: timeout",
@@ -1047,17 +1052,19 @@ function newsFileF7() {
     url: "https://www.svt.se/nyheter/" + path, published: t(hour), publishedDisplay: "x", topics });
   const rd = (title, path, hour, topics) => ({ id: "x", sourceId: "riksdagen", sourceName: "Riksdagen", title,
     url: "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/" + path, published: t(hour), publishedDisplay: "x", topics });
-  const feeds = (extra) => ["all-news", "politics", "nature", "ai"].filter((id) => !extra.without || !extra.without.includes(id))
+  const law = (title, path, hour) => rd(title, "svensk-forfattningssamling/" + path, hour, ["new-laws"]);
+  const feeds = (extra) => ["all-news", "politics", "nature", "ai", "new-laws"]
+    .filter((id) => (extra.only ? extra.only.includes(id) : !["new-laws"].includes(id)))
     .map((topic) => ({ topic, status: "ok", lastSuccess: "2026-11-13T13:05:12Z", itemCount: 9 }));
   return {
     version: 2,
     generatedAt: "2026-11-13T13:05:12Z",
     generatedAtDisplay: "2026-11-13 14:05",
-    topics: ["all-news", "politics", "nature", "ai"],
+    topics: ["all-news", "politics", "nature", "ai", "new-laws"],
     sources: [
       { id: "svt", name: "SVT", status: "ok", lastSuccess: "2026-11-13T13:05:12Z", itemCount: 5, feeds: feeds({}) },
-      { id: "riksdagen", name: "Riksdagen", status: "ok", lastSuccess: "2026-11-13T13:05:12Z", itemCount: 2,
-        feeds: feeds({ without: ["nature"] }) },
+      { id: "riksdagen", name: "Riksdagen", status: "ok", lastSuccess: "2026-11-13T13:05:12Z", itemCount: 4,
+        feeds: feeds({ only: ["all-news", "politics", "ai", "new-laws"] }) },
     ],
     items: [
       svt("SVT politik", "inrikes/1", "12", ["all-news", "politics"]),
@@ -1066,6 +1073,8 @@ function newsFileF7() {
       svt("SVT övrigt", "sport/4", "09", ["all-news"]),
       rd("Riksdagen proposition", "proposition/a_1", "08", ["all-news", "politics"]),
       rd("Riksdagen AI-betänkande", "betankande/b_2", "07", ["all-news", "politics", "ai"]),
+      law("Lag (2026:1358) om statlig e-legitimation", "_sfs-2026-1358/", "06"),
+      law("Förordning om upphävande av en påhittad förordning", "_sfs-2026-1359/", "05"),
     ],
   };
 }
@@ -1101,11 +1110,12 @@ test("topics: one radio button per topic from sources.json, in order, Alla nyhet
   await instance.start();
   assert.equal(byId["topics-section"].hidden, false);
   const rows = byId.topics.children;
-  assert.deepEqual(rows.map((r) => r.children[1].textContent), ["Alla nyheter", "Politik", "Natur", "AI"]);
+  // Riksdagen is on, so Nya lagar is offered (D45).
+  assert.deepEqual(rows.map((r) => r.children[1].textContent), ["Alla nyheter", "Politik", "Natur", "AI", "Nya lagar"]);
   assert.ok(rows.every((r) => r.children[0].attrs.type === "radio" && r.children[0].attrs.name === "topic"));
   assert.ok(rows.every((r) => r.children[1].tag === "label" && r.children[1].attrs.for === r.children[0].attrs.id));
-  assert.deepEqual(rows.map((r) => r.children[0].checked), [true, false, false, false]);
-  assert.equal(new Set(rows.map((r) => r.children[0].attrs.id)).size, 4);
+  assert.deepEqual(rows.map((r) => r.children[0].checked), [true, false, false, false, false]);
+  assert.equal(new Set(rows.map((r) => r.children[0].attrs.id)).size, 5);
   assert.deepEqual(titlesOf(byId), ["SVT politik", "SVT natur", "SVT AI och natur", "SVT övrigt", "Riksdagen proposition", "Riksdagen AI-betänkande"]);
 });
 
@@ -1119,8 +1129,8 @@ test("topics: switching shows the items of that topic at once, an item with seve
   pick(byId, "AI");
   assert.deepEqual(titlesOf(byId), ["SVT AI och natur", "Riksdagen AI-betänkande"]);
   pick(byId, "Alla nyheter");
-  assert.equal(titlesOf(byId).length, 6);
-  assert.deepEqual(byId.topics.children.map((r) => r.children[0].checked), [true, false, false, false]);
+  assert.equal(titlesOf(byId).length, 6, "the laws are not under Alla nyheter");
+  assert.deepEqual(byId.topics.children.map((r) => r.children[0].checked), [true, false, false, false, false]);
   assert.equal(calls.length, before, "no request for a topic change");
   assert.equal(storage.data["newsReader.selectedTopic"], "all-news");
   assert.equal(byId.empty.hidden, true);
@@ -1216,12 +1226,12 @@ test("topics: the saved topic is only an id, survives a reload, and an unknown o
   assert.equal(storage.data["newsReader.selectedTopic"], "ai");
   const second = f7Setup({ storage });
   await second.instance.start();
-  assert.deepEqual(second.byId.topics.children.map((r) => r.children[0].checked), [false, false, false, true]);
+  assert.deepEqual(second.byId.topics.children.map((r) => r.children[0].checked), [false, false, false, true, false]);
   assert.deepEqual(titlesOf(second.byId), ["SVT AI och natur", "Riksdagen AI-betänkande"]);
   for (const bad of ["sport", "", "AI", "Natur", '"ai"', "{}", "x".repeat(5000)]) {
     const t = f7Setup({ storage: fakeStorage({ "newsReader.selectedTopic": bad }) });
     await t.instance.start();
-    assert.deepEqual(t.byId.topics.children.map((r) => r.children[0].checked), [true, false, false, false], bad);
+    assert.deepEqual(t.byId.topics.children.map((r) => r.children[0].checked), [true, false, false, false, false], bad);
   }
 });
 
@@ -1390,7 +1400,7 @@ test("sourceRows: topics, credit and status by chosen topic", () => {
   const rows = app.sourceRows(SOURCES_ON, news, ["svt", "riksdagen"], undefined, "nature", topics);
   assert.deepEqual(rows.map((r) => r.status), ["Hämtad, 2 rubriker", "Inte vald – ingen hämtning", "Erbjuder inte ämnet Natur"]);
   assert.equal(rows[2].credit, "Källa: Sveriges riksdag");
-  assert.equal(rows[2].topics, "Ämnen: Alla nyheter, Politik, AI");
+  assert.equal(rows[2].topics, "Ämnen: Alla nyheter, Politik, AI, Nya lagar");
   assert.equal(rows[0].credit, "");
   assert.equal(app.sourceRows(SOURCES_ON, news, ["sveriges-radio"], undefined, "ai", topics)[1].status, "Inte hämtad ännu");
 });
@@ -1503,24 +1513,112 @@ test("atom.js: no DOM rendering, no storage, no timers, no console", () => {
   }
 });
 
-// ---------------------------------------------------------------- the real file: Riksdagen switched off (D41)
+// ---------------------------------------------------------------- the real file: Riksdagen on (D48) and off
 
-test("real sources.json (Riksdagen off, D41): all four topics are offered, no Riksdagen row, no migration, no credit", async () => {
+test("real sources.json (Riksdagen on, D48): five topics, the Riksdagen row with its credit, and the migration adds it once", async () => {
   const storage = fakeStorage({ "newsReader.selectedSources": '["svt"]' }, { fresh: true });
+  const { instance, byId } = setup({ files: { "sources.json": realFile, "news.json": newsFileF7() }, storage });
+  await instance.start();
+  assert.deepEqual(byId.topics.children.map((r) => r.children[1].textContent), ["Alla nyheter", "Politik", "Natur", "AI", "Nya lagar"]);
+  assert.deepEqual(byId.sources.children.map((r) => r.children[1].textContent), ["SVT", "Sveriges Radio", "Riksdagen"]);
+  assert.match(rowOf(byId, "Riksdagen").textContent, /Källa: Sveriges riksdag/);
+  // The one-time migration (R18.4) added Riksdagen to the old saved choice and saved the default topic with it.
+  assert.equal(storage.data["newsReader.selectedSources"], '["svt","riksdagen"]');
+  assert.equal(storage.data["newsReader.selectedTopic"], "all-news");
+  assert.ok(titlesOf(byId).some((t) => /^Riksdagen/.test(t)));
+  assert.ok(byId["bottom-line"].textContent.includes("Källa: Sveriges riksdag. Sidan har inget samband med Sveriges riksdag."));
+});
+
+test("real sources.json with the Riksdagen entry off: four topics, no Riksdagen row, no migration, no credit, no Nya lagar", async () => {
+  const storage = fakeStorage({ "newsReader.selectedSources": '["svt"]', "newsReader.selectedTopic": "new-laws" }, { fresh: true });
   const { instance, byId } = setup({ files: { "sources.json": realSources, "news.json": newsFileF7() }, storage });
   await instance.start();
-  // SVT offers every topic, so the choice stays Alla nyheter, Politik, Natur, AI.
+  // SVT offers four topics; nobody offers Nya lagar, so it is not listed and a saved "new-laws" gives the default.
   assert.deepEqual(byId.topics.children.map((r) => r.children[1].textContent), ["Alla nyheter", "Politik", "Natur", "AI"]);
+  assert.deepEqual(byId.topics.children.map((r) => r.children[0].checked), [true, false, false, false]);
   assert.deepEqual(byId.sources.children.map((r) => r.children[1].textContent), ["SVT", "Sveriges Radio"]);
   assert.equal(byId.sources.children.some((r) => /Riksdag/.test(r.textContent)), false);
-  // No migration: the saved choice is untouched and no topic is saved.
+  // No migration: the saved choice is untouched.
   assert.equal(storage.data["newsReader.selectedSources"], '["svt"]');
-  assert.equal(storage.data["newsReader.selectedTopic"], undefined);
   // Riksdagen items in the file are not listed under any topic, and the bottom line has no credit.
   for (const label of ["Alla nyheter", "Politik", "Natur", "AI"]) {
     pick(byId, label);
-    assert.equal(titlesOf(byId).some((t) => /^Riksdagen/.test(t)), false, label);
+    assert.equal(titlesOf(byId).some((t) => /^Riksdagen|^Lag |^Förordning/.test(t)), false, label);
   }
   assert.equal(byId["bottom-line"].textContent,
     "Rubriker och länkar från SVT och Sveriges Radio. Klicka för att läsa hos källan.");
+});
+
+// ---------------------------------------------------------------- Nya lagar (D45, R20)
+
+test("Nya lagar: the laws are listed under that topic only, newest first, with a link on www.riksdagen.se and the credit", async () => {
+  const { instance, byId } = f7Setup();
+  await instance.start();
+  for (const label of ["Alla nyheter", "Politik", "Natur", "AI"]) {
+    pick(byId, label);
+    assert.equal(titlesOf(byId).some((t) => /^Lag |^Förordning/.test(t)), false, label + ": no laws");
+  }
+  pick(byId, "Nya lagar");
+  assert.deepEqual(titlesOf(byId), ["Lag (2026:1358) om statlig e-legitimation", "Förordning om upphävande av en påhittad förordning"]);
+  assert.equal(byId.headlines.children[0].children[0].attrs.href,
+    "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-1358/");
+  assert.equal(byId.headlines.children[0].children[1].children[0].textContent, "Riksdagen");
+  assert.equal(byId["topics-section"].hidden, false);
+  // The credit line of R16.5 shows while laws are listed.
+  assert.ok(byId["bottom-line"].textContent.endsWith(" Källa: Sveriges riksdag. " + app.DISCLAIMER_RIKSDAGEN));
+  assert.equal(statusOf(byId, "Riksdagen"), "Hämtad, 2 rubriker");
+  assert.equal(statusOf(byId, "SVT"), "Erbjuder inte ämnet Nya lagar");
+  assert.equal(statusOf(byId, "Sveriges Radio"), "Erbjuder inte ämnet Nya lagar");
+  assert.equal(rowOf(byId, "Riksdagen").textContent.includes("Ämnen: Alla nyheter, Politik, AI, Nya lagar"), true);
+  assert.doesNotMatch(rowOf(byId, "Riksdagen").textContent, /Urval med nyckelord/); // the laws feed is a plain feed
+});
+
+test("Nya lagar: the saved topic is kept, and the empty notices of R18.6 work for it", async () => {
+  const storage = fakeStorage({ "newsReader.selectedTopic": "new-laws" });
+  const { instance, byId } = f7Setup({ storage });
+  await instance.start();
+  assert.deepEqual(byId.topics.children.map((r) => r.children[0].checked), [false, false, false, false, true]);
+  assert.equal(titlesOf(byId).length, 2);
+  const tick = (name, on) => { const b = rowOf(byId, name).children[0]; b.checked = on; b.fire("change"); };
+  tick("Riksdagen", false); // only SVT and Sveriges Radio are chosen: neither offers Nya lagar
+  assert.equal(byId.empty.hidden, false);
+  assert.equal(byId.empty.textContent, "Valda källor erbjuder inte ämnet Nya lagar.");
+  assert.ok(!byId["bottom-line"].textContent.includes("Källa:"));
+  tick("Riksdagen", true);
+  tick("SVT", false);
+  tick("Sveriges Radio", false);
+  assert.equal(byId.empty.hidden, true);
+  assert.equal(titlesOf(byId).length, 2);
+});
+
+test("Nya lagar: with no law in the file the notice says there are no news in the topic", async () => {
+  const data = newsFileF7();
+  data.items = data.items.filter((i) => !i.topics.includes("new-laws"));
+  const { instance, byId } = setup({ files: { "sources.json": realFile, "news.json": data },
+    storage: fakeStorage({ "newsReader.selectedTopic": "new-laws" }) });
+  await instance.start();
+  assert.equal(byId.empty.textContent, "Inga nyheter i ämnet Nya lagar från valda källor.");
+});
+
+test("Nya lagar: a news.json with 700 laws is read whole (the limit of items is 1000, R20.7)", () => {
+  const data = newsFileF7();
+  const base = data.items.find((i) => i.topics.includes("new-laws"));
+  data.items = [];
+  for (let i = 0; i < 700; i++) {
+    data.items.push({ ...base, url: "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-" + i + "/" });
+  }
+  const news = app.validateNews(data, SOURCES_ON, NOW);
+  assert.equal(news.items.length, 700);
+  assert.ok(news.items.every((i) => i.topics.length === 1 && i.topics[0] === "new-laws"));
+  // A saved copy of that size passes the same validation.
+  assert.equal(app.parseSavedNews(JSON.stringify(news), SOURCES_ON, NOW).items.length, 700);
+  assert.equal(app.visibleItems(news, ["riksdagen"], undefined, "new-laws").length, 700);
+  assert.equal(app.visibleItems(news, ["riksdagen"], undefined, "politics").length, 0);
+});
+
+test("Nya lagar: a version 2 file whose item names the topic is read; the topic list of the file keeps its order", () => {
+  const news = app.validateNews(newsFileF7(), SOURCES_ON, NOW);
+  assert.deepEqual(news.topics, ["all-news", "politics", "nature", "ai", "new-laws"]);
+  assert.deepEqual(news.sources.find((s) => s.id === "riksdagen").feeds.map((f) => f.topic),
+    ["all-news", "politics", "ai", "new-laws"]);
 });

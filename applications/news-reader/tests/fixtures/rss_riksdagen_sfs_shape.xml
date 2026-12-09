@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Exempel: svensk författningssamling</title>
+    <link>https://www.riksdagen.se/</link>
+    <description>Invented sample in the shape of the Riksdag document list for SFS</description>
+    <item>
+      <title>Lag (2026:9001) om en påhittad e-legitimation</title>
+      <author>riksdagsinformation@riksdagen.se</author>
+      <description>&lt;p&gt;SFS 2026:9001 Lag&lt;/p&gt;</description>
+      <link>https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-9001/</link>
+      <guid>https://data.riksdagen.se/dokument/sfs-2026-9001</guid>
+      <pubDate>Mon, 09 Nov 2026 10:00:00 +0200</pubDate>
+    </item>
+    <item>
+      <title>Förordning (2026:9002) om upphävande av en påhittad förordning</title>
+      <author>riksdagsinformation@riksdagen.se</author>
+      <description>SFS 2026:9002 Förordning</description>
+      <link>https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-9002/</link>
+      <guid>https://data.riksdagen.se/dokument/sfs-2026-9002</guid>
+      <pubDate>Fri, 06 Mar 2026 09:30:00 +0200</pubDate>
+    </item>
+    <item>
+      <title>Förordning om upphävande av en påhittad kungörelse</title>
+      <author>riksdagsinformation@riksdagen.se</author>
+      <description>SFS utan nummer i titeln</description>
+      <link>https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2025-9003/</link>
+      <guid>https://data.riksdagen.se/dokument/sfs-2025-9003</guid>
+      <pubDate>Tue, 18 Nov 2025 08:00:00 +0200</pubDate>
+    </item>
+    <item>
+      <title>Lag (2026:9004) om ett påhittat ämne med artificiell intelligens och vargen</title>
+      <author>riksdagsinformation@riksdagen.se</author>
+      <description>SFS 2026:9004 Lag</description>
+      <link>https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-9004/</link>
+      <guid>https://data.riksdagen.se/dokument/sfs-2026-9004</guid>
+      <pubDate>Fri, 13 Nov 2026 11:00:00 +0200</pubDate>
+    </item>
+    <item>
+      <title>Lag (2026:9005) med en länk på fel värd</title>
+      <description>SFS 2026:9005 Lag</description>
+      <link>https://data.riksdagen.se/dokument/sfs-2026-9005</link>
+      <guid>https://data.riksdagen.se/dokument/sfs-2026-9005</guid>
+      <pubDate>Fri, 13 Nov 2026 11:30:00 +0200</pubDate>
+    </item>
+    <item>
+      <title>Lag (2024:9006) om en påhittad gammal lag, äldre än tolv månader</title>
+      <description>SFS 2024:9006 Lag</description>
+      <link>https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2024-9006/</link>
+      <guid>https://data.riksdagen.se/dokument/sfs-2024-9006</guid>
+      <pubDate>Mon, 04 Mar 2024 08:00:00 +0100</pubDate>
+    </item>
+  </channel>
+</rss>

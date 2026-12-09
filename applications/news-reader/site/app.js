@@ -35,7 +35,10 @@
   // Limits for everything that is read from a file or from storage.
   const MAX_TEXT_CHARS = 2000000;
   const MAX_SOURCES = 50;
-  const MAX_ITEMS = 500;
+  // Items read from news.json (and from the saved copy). The build writes at most 500
+  // per source and topic and Nya lagar alone can hold 500 (R20.4), so this leaves room
+  // for the laws and every other source with a margin (R20.7).
+  const MAX_ITEMS = 1000;
   const MAX_TITLE = 2000;
   const MAX_URL = 2000;
   const MAX_NAME = 100;

@@ -1,11 +1,11 @@
 """Riksdagen as a build source (F6: R16.1 to R16.4, R16.6, R16.7, R9.1 `linkHosts`).
 
 Uses hand-written, invented samples in the shape of the Riksdag document list and the
-project's own `sources.json` with the Riksdagen entry switched on (the real entry is
-`enabled: false`, R16.9, D41: switched off by the owner). Nothing touches the network.
+project's own `sources.json` (the real entry is `enabled: true` since D48, which reversed D41;
+Nya lagar, R20, comes from the SFS feed with the dates of the run). Nothing touches the network.
 """
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -14,14 +14,18 @@ from newsreader.fetch import FetchError
 from newsreader.parse import MAX_RESPONSE_BYTES, FeedError, parse_rss
 from newsreader.select import check_url
 from newsreader.timeutil import display_time, parse_time, published_utc
-from tests.fakes import APP, NOW, FakeFetch
-from tests.test_build import ROBOTS_OK, run, source_entry
+from tests.fakes import APP, NOW, RIKSDAGEN_SFS_BASE, FakeFetch, riksdagen_sfs_url
+from tests.test_build import ROBOTS_OK, previous_v2, run, source_entry
 
 FEED_URL = ("https://data.riksdagen.se/dokumentlista/?doktyp=prop,bet&sort=datum&sortorder=desc"
             "&utformat=rss&a=s&sz=50")
 ROBOTS = "https://data.riksdagen.se/robots.txt"
 BASE = "https://www.riksdagen.se/sv/dokument-och-lagar/dokument/"
 SAMPLE = (APP / "tests" / "fixtures" / "rss_riksdagen_shape.xml").read_bytes()
+SFS_SAMPLE = (APP / "tests" / "fixtures" / "rss_riksdagen_sfs_shape.xml").read_bytes()
+SFS_URL = riksdagen_sfs_url(NOW)  # the address of the run at NOW (R20.3)
+SFS_ANY = RIKSDAGEN_SFS_BASE + "&from=*"  # the address of a run at any time (a "prefix*" key of FakeFetch)
+LAWS = BASE + "svensk-forfattningssamling/"
 NOT_FOUND = FetchError("status", "HTTP status 404", 404)  # R6.6: no rules, allowed
 
 
@@ -47,18 +51,28 @@ def feed(*items, channel=""):
             "</channel></rss>" % (channel, body)).encode("utf-8")
 
 
-def good_fetch(body=SAMPLE):
-    return FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: body})
+def good_fetch(body=SAMPLE, laws=SFS_SAMPLE):
+    return FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: body, SFS_ANY: laws})
+
+
+def news_only(document):
+    """The items of the document that do not belong to Nya lagar (the prop and bet feed)."""
+    return [i for i in document["items"] if "new-laws" not in i["topics"]]
+
+
+def laws_only(document):
+    return [i for i in document["items"] if "new-laws" in i["topics"]]
 
 
 # ---- the sample ---------------------------------------------------------
 
-def test_the_sample_gives_six_items_with_title_link_and_time_only(project):
+def test_the_sample_gives_six_news_items_and_four_laws_with_title_link_and_time_only(project):
     setup(project)
     fetch = good_fetch()
     document = run(project, fetch)
     assert source_entry(document, "riksdagen")["status"] == "ok"
-    assert len(document["items"]) == 6
+    assert len(news_only(document)) == 6 and len(laws_only(document)) == 4
+    assert len(document["items"]) == 10
     for item in document["items"]:
         assert set(item) == {"id", "sourceId", "sourceName", "title", "url", "published",
                              "publishedDisplay", "topics"}
@@ -66,27 +80,28 @@ def test_the_sample_gives_six_items_with_title_link_and_time_only(project):
         assert item["url"].startswith(BASE)
 
 
-def test_one_robots_read_and_one_feed_request_for_the_three_feed_entries(project):
-    # R16.3, R16.4: the feed host is data.riksdagen.se; the build never fetches www.riksdagen.se.
+def test_one_robots_read_and_two_feed_requests_for_the_four_feed_entries(project):
+    # R16.3, R16.4, R20.3: the feed host is data.riksdagen.se; the build never fetches www.riksdagen.se.
+    # The three news entries share one request; the laws are a second one, dated by the clock of the run.
     setup(project)
     fetch = good_fetch()
     run(project, fetch)
-    assert fetch.calls == [ROBOTS, FEED_URL]
+    assert fetch.calls == [ROBOTS, FEED_URL, SFS_URL]
     assert all("://www.riksdagen.se" not in call for call in fetch.calls)
 
 
 def test_robots_404_means_allowed_and_robots_rules_are_obeyed(project):
     setup(project)
-    blocked = FakeFetch({ROBOTS: b"User-agent: *\nDisallow: /dokumentlista/\n", FEED_URL: SAMPLE})
+    blocked = FakeFetch({ROBOTS: b"User-agent: *\nDisallow: /dokumentlista/\n", FEED_URL: SAMPLE, SFS_ANY: SFS_SAMPLE})
     document = run(project, blocked)
     assert source_entry(document, "riksdagen")["status"] == "blocked-by-robots"
     assert document["items"] == []
-    assert blocked.calls == [ROBOTS]
+    assert blocked.calls == [ROBOTS]  # robots.txt is read once for both addresses (R15.2)
 
 
 def test_topics_all_news_and_politics_for_every_item_and_ai_by_the_title_only(project):
     setup(project)
-    items = items_of(run(project, good_fetch()))
+    items = items_of({"items": news_only(run(project, good_fetch()))})
     assert len(items) == 6
     ai = [i for i in items.values() if "ai" in i["topics"]]
     assert [i["title"] for i in ai] == ["Betänkande om AI i offentlig sektor"]
@@ -105,8 +120,8 @@ def test_there_is_no_nature_item_even_for_a_nature_headline(project):
     assert wolf["topics"] == ["all-news", "politics"]
     assert all("nature" not in i["topics"] for i in document["items"])
     feeds = source_entry(document, "riksdagen")["feeds"]
-    assert [f["topic"] for f in feeds] == ["all-news", "politics", "ai"]
-    assert [f["itemCount"] for f in feeds] == [6, 6, 1]
+    assert [f["topic"] for f in feeds] == ["all-news", "politics", "ai", "new-laws"]
+    assert [f["itemCount"] for f in feeds] == [6, 6, 1, 4]
 
 
 def test_budget_items_with_the_same_number_are_distinct_items(project):
@@ -126,7 +141,7 @@ def test_the_same_link_twice_is_still_one_item(project):
     link = BASE + "proposition/x_hc1"
     body = feed(("Första rubriken", link, "Fri, 13 Nov 2026 10:00:00 +0200"),
                 ("Andra rubriken", link + "?a=1", "Fri, 13 Nov 2026 09:00:00 +0200"))
-    items = run(project, good_fetch(body))["items"]
+    items = news_only(run(project, good_fetch(body)))
     assert [i["title"] for i in items] == ["Första rubriken"]
 
 
@@ -136,7 +151,7 @@ def test_titles_are_cleaned_and_never_cut(project):
     assert items["betankande/ai-i-offentlig-sektor_hc01ku4"]["title"] == "Betänkande om AI i offentlig sektor"
     long_title = "Betänkande " + "mycket långt ".join([""] * 40) + "slut"
     body = feed((long_title, BASE + "betankande/long_hc1", "Fri, 13 Nov 2026 10:00:00 +0200"))
-    assert run(project, good_fetch(body))["items"][0]["title"] == " ".join(long_title.split())
+    assert news_only(run(project, good_fetch(body)))[0]["title"] == " ".join(long_title.split())
 
 
 def test_description_author_guid_and_images_never_reach_the_output(project):
@@ -158,16 +173,17 @@ def test_the_parser_reads_only_title_link_and_pubdate_of_the_items():
 
 # ---- the real file ------------------------------------------------------
 
-def test_the_real_file_has_riksdagen_disabled_so_it_is_not_fetched(project, tmp_path):
-    # R16.9: F7 changes this test to `enabled` true, together with the credit text on the page.
+def test_the_real_file_has_riksdagen_enabled_so_it_is_fetched(project, tmp_path):
+    # R16.9, D48: the owner switched Riksdagen on again on 2026-12-09 (D41 reversed); the credit text is on the page.
     sources = json.loads((APP / "sources.json").read_text(encoding="utf-8"))["sources"]
-    assert next(s for s in sources if s["id"] == "riksdagen")["enabled"] is False
-    fetch = FakeFetch({"https://www.svt.se/robots.txt": ROBOTS_OK,
-                       ROBOTS: NOT_FOUND, FEED_URL: SAMPLE})
+    assert next(s for s in sources if s["id"] == "riksdagen")["enabled"] is True
+    fetch = FakeFetch({"https://www.svt.se/robots.txt": ROBOTS_OK, ROBOTS: NOT_FOUND, FEED_URL: SAMPLE,
+                       SFS_URL: SFS_SAMPLE})
     document = build(tmp_path / "out", NOW, fetch)  # the project's own sources.json
-    assert all(s["id"] != "riksdagen" for s in document["sources"])
-    assert all(s["sourceId"] != "riksdagen" for s in document["items"])
-    assert all("riksdagen" not in call for call in fetch.calls)
+    assert [s["id"] for s in document["sources"]] == ["svt", "riksdagen"]
+    assert source_entry(document, "riksdagen")["status"] == "ok"
+    assert {i["sourceId"] for i in document["items"]} == {"riksdagen"}  # SVT has no response here: error, no items
+    assert fetch.calls[-3:] == [ROBOTS, FEED_URL, SFS_URL]
 
 
 # ---- failure isolation --------------------------------------------------
@@ -198,7 +214,8 @@ def test_a_bad_riksdagen_response_fails_only_riksdagen(project, name):
     document = run(project, fetch)
     assert source_entry(document, "svt")["status"] == "ok"
     assert source_entry(document, "riksdagen")["status"] == "error"
-    assert [f["status"] for f in source_entry(document, "riksdagen")["feeds"]] == ["error"] * 3
+    # The bad response is on the news address; the laws address has no response (404): both fail, the build goes on.
+    assert [f["status"] for f in source_entry(document, "riksdagen")["feeds"]] == ["error"] * 4
     assert {i["sourceId"] for i in document["items"]} == {"svt"}
     assert "Tekniskt fel" not in json.dumps(document)
 
@@ -207,10 +224,11 @@ def test_a_failed_riksdagen_fetch_keeps_the_previous_riksdagen_items_for_24_hour
     setup(project)
     run(project, good_fetch())
     later = NOW.replace(hour=14)
-    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: FetchError("timeout", "timed out")})
+    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: FetchError("timeout", "timed out"),
+                         SFS_ANY: FetchError("timeout", "timed out")})
     document = run(project, failing, now=later)
     assert source_entry(document, "riksdagen")["status"] == "error"
-    assert len(document["items"]) == 6  # the fallback (R19.4) applies the link rule again
+    assert len(document["items"]) == 10  # the fallback (R19.4) applies the link rule again; the laws too
 
 
 # ---- hostile links (R9.1, R16.2) ---------------------------------------
@@ -244,7 +262,7 @@ def test_links_on_other_hosts_or_schemes_are_dropped(project, link):
     body = feed(("Hotfull rubrik", link, "Fri, 13 Nov 2026 11:00:00 +0200"),
                 ("Fin rubrik", good, "Fri, 13 Nov 2026 10:00:00 +0200"))
     document = run(project, good_fetch(body))
-    assert [i["url"] for i in document["items"]] == [good]
+    assert [i["url"] for i in news_only(document)] == [good]
 
 
 def test_link_hosts_must_match_exactly_but_the_scheme_and_case_follow_r9_1():
@@ -265,9 +283,10 @@ def test_a_previous_item_on_the_wrong_host_is_not_kept_by_the_fallback(project):
     news = json.loads((project.out / "news.json").read_text(encoding="utf-8"))
     news["items"][0]["url"] = "https://data.riksdagen.se/dokument/hc0310"
     (project.out / "news.json").write_text(json.dumps(news), encoding="utf-8")
-    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: FetchError("timeout", "timed out")})
+    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: FetchError("timeout", "timed out"),
+                         SFS_ANY: FetchError("timeout", "timed out")})
     document = run(project, failing, now=NOW.replace(hour=14))
-    assert len(document["items"]) == 5
+    assert len(document["items"]) == 9
     assert all(i["url"].startswith(BASE) for i in document["items"])
 
 
@@ -325,7 +344,7 @@ def test_the_build_reads_a_summer_date_as_stockholm_time(project):
     setup(project)
     now = utc("2026-06-15T12:00:00Z")
     body = feed(("Sommarbetänkande", BASE + "betankande/sommar_hc1", "Mon, 15 Jun 2026 10:00:00 +0200"))
-    item = run(project, good_fetch(body), now=now)["items"][0]
+    item = news_only(run(project, good_fetch(body), now=now))[0]
     assert item["published"] == "2026-06-15T08:00:00Z"
     assert item["publishedDisplay"] == "2026-06-15 10:00"
 
@@ -333,5 +352,156 @@ def test_the_build_reads_a_summer_date_as_stockholm_time(project):
 def test_other_sources_keep_trusting_the_offset(project):
     # The option is per source: a source without `timeZone` reads +0200 as given.
     project.write_sources({k: v for k, v in real_riksdagen().items() if k != "timeZone"})
-    item = run(project, good_fetch())["items"][0]
+    item = news_only(run(project, good_fetch()))[0]
     assert item["published"] == "2026-11-13T08:17:04Z"
+
+
+# ---- Nya lagar: the SFS feed (R20) -------------------------------------
+
+def law(number, when, title=None):
+    """One RSS item of the SFS feed: `when` is the clock text read as Stockholm time (R16.7)."""
+    return (title or "Lag (2026:%d) om något påhittat" % number, LAWS + "_sfs-2026-%d/" % number, when)
+
+
+def test_laws_are_listed_under_nya_lagar_only_and_link_to_www_riksdagen_se(project):
+    setup(project)
+    document = run(project, good_fetch())
+    laws = laws_only(document)
+    assert len(laws) == 4
+    for item in laws:
+        assert item["topics"] == ["new-laws"]  # not Alla nyheter, Politik or AI (R20.1)
+        assert item["url"].startswith("https://www.riksdagen.se/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/")
+        assert item["sourceId"] == "riksdagen" and item["sourceName"] == "Riksdagen"
+        assert set(item) == {"id", "sourceId", "sourceName", "title", "url", "published", "publishedDisplay", "topics"}
+    # A law title with AI words and "vargen" gets no other topic: the SFS feed has one `feed` entry only.
+    ai_law = items_of(document)["svensk-forfattningssamling/_sfs-2026-9004/"]
+    assert ai_law["topics"] == ["new-laws"]
+    # The news items never get Nya lagar.
+    assert all("new-laws" not in i["topics"] for i in news_only(document))
+    assert [i["title"] for i in laws][:2] == [
+        "Lag (2026:9004) om ett påhittat ämne med artificiell intelligens och vargen",
+        "Lag (2026:9001) om en påhittad e-legitimation"]  # newest first
+
+
+def test_titles_without_a_number_are_kept_and_the_hostile_link_is_dropped(project):
+    setup(project)
+    titles = [i["title"] for i in laws_only(run(project, good_fetch()))]
+    assert "Förordning om upphävande av en påhittad kungörelse" in titles
+    assert not any("fel värd" in t for t in titles)  # its link is on data.riksdagen.se (R16.2)
+
+
+def test_the_age_limit_of_the_laws_is_366_days(project):
+    # The feed itself returns the laws issued in the window; the build also applies maxAgeDays (R20.4).
+    setup(project)
+    exactly = law(1, "Wed, 12 Nov 2025 13:00:00 +0100")        # 12:00:00Z: exactly 366 days before NOW
+    one_second_older = law(2, "Wed, 12 Nov 2025 12:59:59 +0100")
+    far_back = law(3, "Mon, 04 Mar 2024 08:00:00 +0100")
+    recent = law(4, "Fri, 13 Nov 2026 12:30:00 +0100")
+    items = laws_only(run(project, good_fetch(laws=feed(exactly, one_second_older, far_back, recent))))
+    assert [i["url"][len(LAWS):] for i in items] == ["_sfs-2026-4/", "_sfs-2026-1/"]
+
+
+def test_the_news_feeds_keep_the_7_day_limit_and_the_cap_of_20_while_laws_have_their_own(project):
+    setup(project)
+    fresh = [("Betänkande %d" % n, BASE + "betankande/b%d" % n, "Fri, 13 Nov 2026 %02d:%02d:00 +0200" % (n // 60, n % 60))
+             for n in range(25)]  # 25 items, all 13 Nov
+    old = ("Gammalt betänkande", BASE + "betankande/old", "Thu, 05 Nov 2026 10:00:00 +0200")  # 8 days back: dropped
+    document = run(project, good_fetch(feed(*fresh, old), laws=feed(law(1, "Mon, 09 Mar 2026 10:00:00 +0100"))))
+    news = news_only(document)
+    assert len(news) == 20 and all(i["title"] != "Gammalt betänkande" for i in news)
+    assert [f["itemCount"] for f in source_entry(document, "riksdagen")["feeds"]] == [20, 20, 0, 1]
+    assert len(laws_only(document)) == 1  # 8 months old: kept for Nya lagar, not for the news topics
+
+
+def test_nya_lagar_keeps_the_500_newest_laws(project):
+    setup(project)
+    start = datetime(2026, 11, 13, 13, 0, tzinfo=timezone.utc)
+    rows = [law(n, (start - timedelta(minutes=10 * n)).strftime("%a, %d %b %Y %H:%M:%S +0100")) for n in range(600)]
+    document = run(project, good_fetch(laws=feed(*rows)))
+    laws = laws_only(document)
+    assert len(laws) == 500
+    assert laws[0]["url"].endswith("_sfs-2026-0/") and laws[-1]["url"].endswith("_sfs-2026-499/")
+    assert source_entry(document, "riksdagen")["feeds"][3]["itemCount"] == 500
+    assert source_entry(document, "riksdagen")["itemCount"] == 500 + 6
+
+
+def test_a_failing_laws_feed_marks_only_nya_lagar_and_the_news_stay_current(project):
+    setup(project)
+    fetch = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: SAMPLE, SFS_ANY: FetchError("timeout", "timed out")})
+    document = run(project, fetch)
+    entry = source_entry(document, "riksdagen")
+    assert [f["status"] for f in entry["feeds"]] == ["ok", "ok", "ok", "error"]
+    assert entry["status"] == "error" and entry["message"] == entry["feeds"][3]["message"]
+    assert len(news_only(document)) == 6 and laws_only(document) == []  # nothing earlier to fall back on
+
+
+def test_a_failing_laws_feed_keeps_the_laws_of_the_last_good_build_for_24_hours(project):
+    setup(project)
+    run(project, good_fetch())  # a good build at NOW
+    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: SAMPLE, SFS_ANY: FetchError("timeout", "timed out")})
+    document = run(project, failing, now=NOW.replace(hour=14))
+    assert source_entry(document, "riksdagen")["feeds"][3]["status"] == "error"
+    assert len(laws_only(document)) == 4 and all(i["topics"] == ["new-laws"] for i in laws_only(document))
+    assert len(news_only(document)) == 6
+
+
+def test_the_fallback_uses_the_laws_age_limit_not_the_7_days_of_the_news(project):
+    setup(project)
+    nearly = law(1, "Wed, 12 Nov 2025 14:00:00 +0100")  # 13:00Z: 365 d 23 h before NOW
+    run(project, good_fetch(laws=feed(nearly, law(2, "Mon, 09 Mar 2026 10:00:00 +0100"))))
+    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: SAMPLE, SFS_ANY: FetchError("timeout", "timed out")})
+    # 30 minutes later: both laws are still inside 366 days (and far outside 7 days).
+    document = run(project, failing, now=NOW + timedelta(minutes=30))
+    assert sorted(i["url"][len(LAWS):] for i in laws_only(document)) == ["_sfs-2026-1/", "_sfs-2026-2/"]
+    # 2 hours later the first one is older than 366 days, and the fallback drops it as a fresh build would.
+    document = run(project, failing, now=NOW + timedelta(hours=2))
+    assert [i["url"][len(LAWS):] for i in laws_only(document)] == ["_sfs-2026-2/"]
+
+
+def test_the_fallback_drops_an_old_news_item_but_keeps_the_laws(project):
+    # A previous item that is a law has only the topic new-laws; a previous news item 8 days old is dropped (R5.2).
+    setup(project)
+    run(project, good_fetch(laws=feed(law(1, "Mon, 09 Mar 2026 10:00:00 +0100"))))
+    news = json.loads((project.out / "news.json").read_text(encoding="utf-8"))
+    news["items"].append({"id": "0123456789abcdef", "sourceId": "riksdagen", "sourceName": "Riksdagen",
+                          "title": "Gammal proposition", "url": BASE + "proposition/gammal_1",
+                          "published": "2026-11-05T09:00:00Z", "publishedDisplay": "2026-11-05 10:00",
+                          "topics": ["all-news", "politics"]})
+    (project.out / "news.json").write_text(json.dumps(news), encoding="utf-8")
+    failing = FakeFetch({ROBOTS: NOT_FOUND, FEED_URL: FetchError("timeout", "t"), SFS_ANY: FetchError("timeout", "t")})
+    document = run(project, failing, now=NOW.replace(hour=14))
+    titles = [i["title"] for i in document["items"]]
+    assert "Gammal proposition" not in titles
+    assert len(laws_only(document)) == 1 and len(news_only(document)) == 6
+
+
+def test_the_dates_of_the_laws_address_follow_the_clock_of_each_run(project):
+    # R20.3: "from" and "tom" are computed on every run, as Stockholm dates, not written into sources.json.
+    setup(project)
+    assert "from=" not in json.loads((project.root / "sources.json").read_text(encoding="utf-8"))["sources"][0]["feeds"][3]["url"]
+    first = good_fetch()
+    run(project, first, now=NOW)
+    second = good_fetch()
+    run(project, second, now=NOW + timedelta(days=3))
+    assert first.calls[2] == RIKSDAGEN_SFS_BASE + "&from=2025-11-13&tom=2026-11-13"
+    assert second.calls[2] == RIKSDAGEN_SFS_BASE + "&from=2025-11-16&tom=2026-11-16"
+    late = utc("2026-12-31T23:30:00Z")  # already 1 January in Stockholm
+    third = good_fetch()
+    run(project, third, now=late)
+    assert third.calls[2] == RIKSDAGEN_SFS_BASE + "&from=2026-01-01&tom=2027-01-01"
+
+
+def test_the_dedupe_of_feed_addresses_works_on_the_final_address(project):
+    # R15.1: two entries with the same base and the same window are one request; with different windows, two.
+    entry = real_riksdagen()
+    entry["feeds"] = [dict(entry["feeds"][3]), dict(entry["feeds"][3], topic="all-news")]
+    entry["feeds"][1].pop("maxItems")
+    project.write_sources(entry)
+    fetch = FakeFetch({ROBOTS: NOT_FOUND, SFS_ANY: SFS_SAMPLE})
+    run(project, fetch)
+    assert fetch.calls == [ROBOTS, SFS_URL]  # one request for both entries
+    entry["feeds"][1]["dateWindowDays"] = 30
+    project.write_sources(entry)
+    fetch = FakeFetch({ROBOTS: NOT_FOUND, SFS_ANY: SFS_SAMPLE})
+    run(project, fetch)
+    assert len(fetch.calls) == 3 and fetch.calls[1] != fetch.calls[2]

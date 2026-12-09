@@ -164,9 +164,10 @@
     return body;
   }
 
-  // R13.1: the topic ids in their fixed order; all but `all-news` have a keyword file.
-  const TOPIC_ORDER = ["all-news", "politics", "nature", "ai"];
-  const KEYWORD_TOPICS = TOPIC_ORDER.filter((t) => t !== "all-news");
+  // R13.1: the topic ids in their fixed order. `all-news` and `new-laws` have no keyword
+  // file (R17.1, D45) and only a `feed` entry; the others have a keyword file.
+  const TOPIC_ORDER = ["all-news", "politics", "nature", "ai", "new-laws"];
+  const KEYWORD_TOPICS = ["politics", "nature", "ai"];
 
   // `<topic id>-keywords.json` (R14.1, R17.1).
   function keywordFileName(topic) {
