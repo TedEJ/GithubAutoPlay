@@ -922,7 +922,7 @@ Each step is meant to become one issue. Version 7 adds the steps F1 to F8 (with 
 Notes:
 - Publishing was dropped (D26): S12 and S13 are not done and stay in the table so that references remain valid. The plan continues with F3 to F8, then the owner's hand tests.
 - F3 and F4 can be done in parallel after F2: F3 checks only the name of the keyword files, so it does not need the files of F4. F5 needs both, and Q11. F6 needs F5 (and the facts of F1). F7 needs F5 and F6. F8 needs F4 and F7.
-- The reader sees no change until F7 (topics): after F3 to F6 the page still shows politics only. F8 completes the topics for Sveriges Radio. F6 leaves Riksdagen switched off so that no Riksdagen item is shown without its credit text (R16.9); since D41 it is switched off again by the owner.
+- The reader sees no change until F7 (topics): after F3 to F6 the page still shows politics only. F8 completes the topics for Sveriges Radio. F6 leaves Riksdagen switched off so that no Riksdagen item is shown without its credit text (R16.9); since D41 it was switched off again by the owner, and D48 switched it on again in F9.
 - Levels (changed by the manager after review): F5 is **High** (build, news file and page code change together); the manager updates the label of issue #91. F6 is High because of the unchecked terms and time question. F3 to F8 change what the build writes or what the page reads, so Q10 asks whether F3 and F5 should be `no-auto-merge`.
 - The manager step before F6 (R16.8, the robots.txt of `www.riksdagen.se`, Q5, Q6) is not a pull request.
 - S2 depends on S1 because `storageAllowed` and `allowedHosts` for SVT come from S1.
