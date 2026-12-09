@@ -187,7 +187,9 @@ test("keywords: validation follows keywords.py", () => {
 });
 
 test("keywords: the topic files are named by topic and loaded by name", () => {
-  assert.deepEqual(logic.TOPIC_ORDER, ["all-news", "politics", "nature", "ai"]);
+  assert.deepEqual(logic.TOPIC_ORDER, ["all-news", "politics", "nature", "ai", "new-laws"]);
+  // all-news and new-laws have no keyword file (R17.1, D45)
+  assert.deepEqual(logic.KEYWORD_TOPICS, ["politics", "nature", "ai"]);
   assert.deepEqual(logic.KEYWORD_TOPICS.map(logic.keywordFileName),
     ["politics-keywords.json", "nature-keywords.json", "ai-keywords.json"]);
   for (const topic of logic.KEYWORD_TOPICS) assert.equal(topicKeywords[topic].topic, topic);
@@ -257,6 +259,24 @@ test("topicsOf: order, no duplicates, matchOn title, errors (R13.4)", () => {
   assert.throws(() => logic.topicsOf("x", null, [{ topic: "ai", method: "keywordFilter" }], {}), Error);
   assert.throws(() => logic.topicsOf("x", null, [{ topic: "ai", method: "keywordFilter" }], { toString: 1 }), Error);
   assert.throws(() => logic.topicsOf("x", null, [{ topic: "all-news", method: "keywordFilter" }], topicKeywords), Error);
+});
+
+test("topicsOf: Nya lagar has no keyword list, only a feed entry gives it, and it comes last (D45, R13.1)", () => {
+  assert.deepEqual(logic.topicsOf("Lag om något", null, [{ topic: "new-laws", method: "feed" }], topicKeywords), ["new-laws"]);
+  // An AI word in a law title gives no AI topic when the source has no AI entry for that address.
+  assert.deepEqual(logic.topicsOf("Lag om artificiell intelligens", null, [{ topic: "new-laws", method: "feed" }], topicKeywords), ["new-laws"]);
+  assert.deepEqual(logic.topicsOf("x", null, [{ topic: "new-laws", method: "feed" }, { topic: "all-news", method: "feed" }], topicKeywords),
+    ["all-news", "new-laws"]);
+  assert.throws(() => logic.topicsOf("x", null, [{ topic: "new-laws", method: "keywordFilter" }], topicKeywords), Error);
+  assert.throws(() => logic.validateKeywords({ version: 2, topic: "new-laws", include: { words: ["x"], phrases: [], caseSensitive: [], caseSensitiveWords: [] },
+    exclude: { words: [], phrases: [] } }), Error);
+  assert.equal(logic.offersTopic({ feeds: [{ topic: "all-news" }] }, "new-laws"), false);
+  assert.deepEqual(logic.offeredTopics(logic.TOPIC_ORDER.map((id) => ({ id, label: id })),
+    [{ feeds: [{ topic: "all-news" }, { topic: "new-laws" }] }, { feeds: [{ topic: "all-news" }] }]).map((t) => t.id), ["all-news", "new-laws"]);
+  assert.equal(logic.emptyNoticeText([{ feeds: [{ topic: "all-news" }] }], "new-laws", "Nya lagar"), "Valda källor erbjuder inte ämnet Nya lagar.");
+  assert.equal(logic.emptyNoticeText([{ feeds: [{ topic: "new-laws" }] }], "new-laws", "Nya lagar"), "Inga nyheter i ämnet Nya lagar från valda källor.");
+  assert.equal(logic.readSavedTopic("new-laws", ["all-news", "politics"]), "all-news"); // not offered: the default
+  assert.equal(logic.readSavedTopic("new-laws", ["all-news", "new-laws"]), "new-laws");
 });
 
 test("keywords: the real file loads and matches as described", () => {

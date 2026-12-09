@@ -4551,6 +4551,56 @@
         "all-news",
         "politics"
       ]
+    },
+    {
+      "id": "topics-nya-lagar-feed-only",
+      "input": {
+        "headline": "Lag (2026:1358) om statlig e-legitimation och elektronisk identifiering",
+        "feeds": [
+          {
+            "topic": "new-laws",
+            "method": "feed"
+          }
+        ]
+      },
+      "expected": [
+        "new-laws"
+      ]
+    },
+    {
+      "id": "topics-nya-lagar-has-no-keyword-rule-an-ai-word-gives-no-ai-topic",
+      "input": {
+        "headline": "Lag (2026:1400) om artificiell intelligens och skydd av vargen",
+        "feeds": [
+          {
+            "topic": "new-laws",
+            "method": "feed"
+          }
+        ]
+      },
+      "expected": [
+        "new-laws"
+      ]
+    },
+    {
+      "id": "topics-nya-lagar-comes-last-in-the-order-of-r13-1",
+      "input": {
+        "headline": "Lag om något påhittat",
+        "feeds": [
+          {
+            "topic": "new-laws",
+            "method": "feed"
+          },
+          {
+            "topic": "all-news",
+            "method": "feed"
+          }
+        ]
+      },
+      "expected": [
+        "all-news",
+        "new-laws"
+      ]
     }
   ]
 }

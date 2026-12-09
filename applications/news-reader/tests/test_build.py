@@ -13,8 +13,9 @@ from newsreader.__main__ import main
 from newsreader.build import BuildError, build
 from newsreader.fetch import FetchError
 from newsreader.parse import MAX_RESPONSE_BYTES
-from tests.fakes import (BROWSER_FEED_URL, FEED_URL, GOOD_FEED, NOW, ROBOTS_URL, FakeFetch,
-                            APP, browser_source, politics, requires_symlinks, rss, source)
+from tests.fakes import (BROWSER_FEED_URL, FEED_URL, GOOD_FEED, NOW, RIKSDAGEN_NEWS_URL, RIKSDAGEN_ROBOTS,
+                         ROBOTS_URL, FakeFetch, APP, browser_source, politics, requires_symlinks,
+                         riksdagen_responses, riksdagen_sfs_url, rss, source)
 
 ITEM_FIELDS_V1 = {"id", "sourceId", "sourceName", "title", "url", "published", "publishedDisplay"}
 ITEM_FIELDS = ITEM_FIELDS_V1 | {"topics"}  # R1.5
@@ -41,7 +42,7 @@ def test_success_writes_expected_news_json(project):
     assert read_news(project) == document
     assert document["version"] == 2
     assert "category" not in document
-    assert document["topics"] == ["all-news", "politics", "nature", "ai"]
+    assert document["topics"] == ["all-news", "politics", "nature", "ai", "new-laws"]
     assert document["generatedAt"] == "2026-11-13T12:00:00Z"
     assert document["generatedAtDisplay"] == "2026-11-13 13:00"
     assert document["sources"] == [{
@@ -379,13 +380,14 @@ def test_real_sources_json_the_build_never_requests_sveriges_radio(project, tmp_
     fetch = FakeFetch({"https://www.svt.se/robots.txt": ROBOTS_OK,
                        "https://www.svt.se/nyheter/rss.xml": svt_feed,
                        "https://www.svt.se/nyheter/inrikes/rss.xml": svt_feed,
+                       **riksdagen_responses(),
                        "https://api.sr.se/api/rss/program/83": rss(
                            ("Riksdagen hos Ekot påhittad", "/artikel/1", "Fri, 13 Nov 2026 11:00:00 GMT"))})
     out = tmp_path / "real-out"
     document = build(out, NOW, fetch)  # the project's own sources.json
-    assert [s["id"] for s in document["sources"]] == ["svt"]
+    assert [s["id"] for s in document["sources"]] == ["svt", "riksdagen"]  # Riksdagen is on (D48, D41 reversed)
     assert all("api.sr.se" not in c and "sverigesradio" not in c for c in fetch.calls)
-    assert document["items"] and all(i["sourceId"] == "svt" for i in document["items"])
+    assert document["items"] and all(i["sourceId"] in ("svt", "riksdagen") for i in document["items"])
     for path in out.rglob("*"):
         if path.is_file():
             assert "Ekot" not in path.read_text(encoding="utf-8", errors="ignore")
@@ -552,7 +554,15 @@ def test_python_dash_m_entry_point_with_the_projects_own_files(tmp_path, monkeyp
     recent = format_datetime(datetime.now(timezone.utc) - timedelta(hours=1), usegmt=True)
     svt_feed = rss(("Regeringen och riksdagen i en påhittad fråga", "/nyheter/inrikes/exempel", recent)).replace(b"news.example.invalid", b"www.svt.se")
     fake = FakeFetch({"https://www.svt.se/nyheter/rss.xml": svt_feed,
-                      "https://www.svt.se/nyheter/inrikes/rss.xml": svt_feed})
+                      "https://www.svt.se/nyheter/inrikes/rss.xml": svt_feed,
+                      RIKSDAGEN_ROBOTS: FetchError("status", "HTTP status 404", 404),
+                      RIKSDAGEN_NEWS_URL: rss(("Påhittad proposition", "/sv/dokument-och-lagar/dokument/proposition/x_1",
+                                               recent)).replace(b"news.example.invalid", b"www.riksdagen.se"),
+                      # The SFS address has dates from the real clock: matched by its fixed start.
+                      riksdagen_sfs_url().split("&from=")[0] + "&from=*": rss(
+                          ("Lag (2026:9999) om något påhittat",
+                           "/sv/dokument-och-lagar/dokument/svensk-forfattningssamling/_sfs-2026-9999/", recent)
+                      ).replace(b"news.example.invalid", b"www.riksdagen.se")})
     monkeypatch.setattr(fetch_module, "fetch_url", fake)
     out = tmp_path / "build"
     monkeypatch.setattr(sys, "argv", ["newsreader", "--out", str(out)])
@@ -561,15 +571,20 @@ def test_python_dash_m_entry_point_with_the_projects_own_files(tmp_path, monkeyp
         runpy.run_module("newsreader", run_name="__main__")
     assert info.value.code == 0
     document = json.loads((out / "news.json").read_text(encoding="utf-8"))
-    assert [s["id"] for s in document["sources"]] == ["svt"]
-    assert fake.calls == ["https://www.svt.se/robots.txt", "https://www.svt.se/nyheter/rss.xml",
-                          "https://www.svt.se/nyheter/inrikes/rss.xml"]
-    assert document["items"][0]["topics"] == ["all-news", "politics"]
+    assert [s["id"] for s in document["sources"]] == ["svt", "riksdagen"]
+    assert fake.calls[:3] == ["https://www.svt.se/robots.txt", "https://www.svt.se/nyheter/rss.xml",
+                              "https://www.svt.se/nyheter/inrikes/rss.xml"]
+    assert fake.calls[3:5] == [RIKSDAGEN_ROBOTS, RIKSDAGEN_NEWS_URL]
+    assert fake.calls[5].startswith(riksdagen_sfs_url().split("&from=")[0] + "&from=") and len(fake.calls) == 6
+    items = {i["sourceId"] + ":" + i["title"]: i for i in document["items"]}
+    assert next(i for i in document["items"] if i["sourceId"] == "svt")["topics"] == ["all-news", "politics"]
+    assert items["riksdagen:Lag (2026:9999) om något påhittat"]["topics"] == ["new-laws"]
     assert (out / "sources.json").read_bytes() == (APP / "sources.json").read_bytes()
     for name in ("politics-keywords.json", "nature-keywords.json", "ai-keywords.json", "logic.js"):
         assert (out / name).exists()
     printed = capsys.readouterr().out
     assert "svt: ok, 1 items" in printed and "  all-news: ok, 1 items" in printed
+    assert "riksdagen: ok, 2 items" in printed and "  new-laws: ok, 1 items" in printed
 
 
 # --- review round 1 -----------------------------------------------------
@@ -742,7 +757,8 @@ def test_file_symlinks_inside_site_are_not_followed(project, tmp_path):
 # --- sources.json version 2: feeds per source, one fetch per distinct URL (F3: R14, R15.1) -----
 
 OTHER_URL = "https://news.example.invalid/all/rss.xml"
-ALL_TOPICS = ["all-news", "politics", "nature", "ai"]
+ALL_TOPICS = ["all-news", "politics", "nature", "ai", "new-laws"]
+FIRST_FOUR = ALL_TOPICS[:4]  # the topics of the invented sources of these tests; `new-laws` only comes from Riksdagen
 HOST = "https://news.example.invalid"
 
 
@@ -800,7 +816,7 @@ def test_distinct_feed_urls_are_collected_once_each_in_order(project):
     assert build_module.distinct_feed_urls(svt_shaped(), ("nature", "ai")) == [OTHER_URL]
     assert build_module.distinct_feed_urls(svt_shaped(), ("politics",)) == [FEED_URL]
     assert build_module.distinct_feed_urls(svt_shaped(), ()) == []
-    assert build_module.BUILD_TOPICS == ("all-news", "politics", "nature", "ai")
+    assert build_module.BUILD_TOPICS == ("all-news", "politics", "nature", "ai", "new-laws")
 
 
 def test_all_topics_cost_one_request_per_distinct_url(project):
@@ -815,7 +831,7 @@ def test_all_topics_cost_one_request_per_distinct_url(project):
 
 
 def test_all_topics_one_address_for_every_entry_is_one_request(project):
-    feeds = [{"topic": t, "method": "feed" if t == "all-news" else "keywordFilter", "url": FEED_URL}
+    feeds = [{"topic": t, "method": "feed" if t in ("all-news", "new-laws") else "keywordFilter", "url": FEED_URL}
              for t in ALL_TOPICS]
     project.write_sources(source(feeds=feeds))
     fetch = FakeFetch({ROBOTS_URL: ROBOTS_OK, FEED_URL: GOOD_FEED})
@@ -1188,13 +1204,18 @@ def test_news_json_of_the_real_sources_has_the_svt_items_with_topics_and_two_fee
         "https://www.svt.se/robots.txt": ROBOTS_OK,
         svt_all: feed(("Naturreservat vid sjön får nya stigar", "/nyheter/a", stamp(11)),
                       ("Regeringen testar ChatGPT", "/nyheter/inrikes/b", stamp(10))),
-        svt_domestic: feed(("Regeringen testar ChatGPT", "/nyheter/inrikes/b", stamp(10)))})
+        svt_domestic: feed(("Regeringen testar ChatGPT", "/nyheter/inrikes/b", stamp(10))),
+        **riksdagen_responses()})
     document = build(tmp_path / "real", NOW, fetch)
-    assert fetch.calls == ["https://www.svt.se/robots.txt", svt_all, svt_domestic]  # two feed requests (R15.1)
+    # Two SVT feed requests (R15.1); Riksdagen is on: its robots.txt and two feed requests (news, and the
+    # SFS feed with the dates of this run, R20.3).
+    assert fetch.calls == ["https://www.svt.se/robots.txt", svt_all, svt_domestic, RIKSDAGEN_ROBOTS,
+                           RIKSDAGEN_NEWS_URL, riksdagen_sfs_url(NOW)]
     items = {i["url"]: i for i in document["items"]}
     assert items["https://www.svt.se/nyheter/a"]["topics"] == ["all-news", "nature"]
     assert items["https://www.svt.se/nyheter/inrikes/b"]["topics"] == ["all-news", "politics", "ai"]
-    assert [f["topic"] for f in source_entry(document, "svt")["feeds"]] == ALL_TOPICS
+    assert [f["topic"] for f in source_entry(document, "svt")["feeds"]] == FIRST_FOUR
+    assert [f["topic"] for f in source_entry(document, "riksdagen")["feeds"]] == ["all-news", "politics", "ai", "new-laws"]
     assert document["topics"] == ALL_TOPICS
 
 

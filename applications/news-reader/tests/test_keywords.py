@@ -315,7 +315,8 @@ def test_every_topic_has_cases_of_every_kind():
 def test_file_names_follow_the_topic_ids():
     assert [keyword_file_name(t) for t in KEYWORD_TOPICS] == [
         "politics-keywords.json", "nature-keywords.json", "ai-keywords.json"]
-    assert TOPIC_ORDER == ("all-news", "politics", "nature", "ai")
+    assert TOPIC_ORDER == ("all-news", "politics", "nature", "ai", "new-laws")
+    assert KEYWORD_TOPICS == ("politics", "nature", "ai")  # all-news and new-laws have no keyword file (R17.1)
 
 
 @pytest.mark.parametrize("topic", KEYWORD_TOPICS)
@@ -484,6 +485,9 @@ def test_topics_of_errors(all_keywords):
         topics_of("x", None, feed(), {})  # keywordFilter without a list
     with pytest.raises(ValueError):
         topics_of("x", None, [{"topic": "all-news", "method": "keywordFilter"}], all_keywords)
+    with pytest.raises(ValueError):  # Nya lagar has no keyword list: only the method feed gives it (R17.1)
+        topics_of("x", None, [{"topic": "new-laws", "method": "keywordFilter"}], all_keywords)
+    assert topics_of("x", None, [{"topic": "new-laws", "method": "feed"}], all_keywords) == ["new-laws"]
     assert topics_of("AI", None, [], all_keywords) == []
     assert topics_of("AI", None, feed() + feed(), all_keywords) == ["ai"]  # no duplicates
 

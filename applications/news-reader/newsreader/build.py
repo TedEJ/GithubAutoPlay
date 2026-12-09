@@ -27,7 +27,7 @@ import os
 import re
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from .fetch import FetchError
 from .keywords import KeywordsError, load_keywords, topics_of
@@ -36,7 +36,7 @@ from .parse import FeedError, parse_rss
 from .robots import is_allowed, robots_url, url_path
 from .select import (MAX_AGE, MAX_ITEMS, POLITICS, WHITESPACE, check_url, clean_headline, item_id,
                      parse_url, sort_items)
-from .timeutil import (UTC, display_time, generated_at, generated_at_display, parse_time,
+from .timeutil import (STOCKHOLM, UTC, display_time, generated_at, generated_at_display, parse_time,
                        published_utc)
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -45,10 +45,14 @@ FALLBACK_LIMIT = timedelta(hours=24)  # R6.2
 METHODS = ("feed", "categoryFilter", "keywordFilter")
 SOURCES_VERSION = 2  # R14.1
 ALL_NEWS = "all-news"
-TOPIC_IDS = (ALL_NEWS, POLITICS, "nature", "ai")  # R13.1, in this order
+NEW_LAWS = "new-laws"
+TOPIC_IDS = (ALL_NEWS, POLITICS, "nature", "ai", NEW_LAWS)  # R13.1, in this order
+# R17.1 (D45): a topic has a keyword file only if a feed may use `keywordFilter` for it. These two have
+# none and their feed entries use the method `feed` only.
+NO_KEYWORD_TOPICS = (ALL_NEWS, NEW_LAWS)
 KEYWORDS_NAME = "{}-keywords.json"  # R14.1; the files are loaded and checked by `load_keyword_files` (R14.5)
 KEYWORDS_RE = re.compile(r"^[a-z0-9-]+-keywords\.json$")
-# The topics whose feed entries the build fetches and evaluates: all four from F5 (D31, D38).
+# The topics whose feed entries the build fetches and evaluates: all of them (D31, D38, D45).
 BUILD_TOPICS = TOPIC_IDS
 FETCHED_BY = ("build", "browser")
 # R14.2, R16.7: the one value of the optional source field `timeZone`. It means that the zone or
@@ -57,6 +61,9 @@ LOCAL_CLOCK_ZONE = "Europe/Stockholm"
 ITEM_FIELDS = ("id", "sourceId", "sourceName", "title", "url", "published", "publishedDisplay")  # R1.1
 ITEM_FIELDS_V2 = ITEM_FIELDS + ("topics",)  # R1.5
 STATUS_RANK = {"ok": 0, "blocked-by-robots": 1, "error": 2}  # R19.3: the worst status wins
+# R20.3, R20.4 (D46, D47): the optional per-feed fields of a build source, with their allowed ranges (days or items).
+FEED_LIMITS = {"dateWindowDays": (1, 3660), "maxAgeDays": (1, 3660), "maxItems": (1, 500)}
+DATE_PARAMETERS = ("from", "tom")  # query parameters that `dateWindowDays` appends, so the address must not have them
 
 
 class EmptyFeed(FeedError):
@@ -93,7 +100,8 @@ def _on_hosts(host, hosts):
 
 
 def _validate_topics(topics):
-    """R14.1: exactly the four topics in order; the keyword file name follows the name rule."""
+    """R14.1: exactly the five topics in order; the keyword file name follows the name rule. A topic
+    without a keyword file (all-news and new-laws, R17.1) must not name one."""
     _require(isinstance(topics, list) and all(isinstance(t, dict) for t in topics),
              "topics must be a list of objects")
     _require([t.get("id") for t in topics] == list(TOPIC_IDS),
@@ -101,7 +109,7 @@ def _validate_topics(topics):
     for topic in topics:
         where = "topic %r: " % topic["id"]
         _require(_is_text(topic.get("label")), where + "label must be text")
-        if topic["id"] == ALL_NEWS:
+        if topic["id"] in NO_KEYWORD_TOPICS:
             _require("keywords" not in topic, where + "must not have keywords")
         else:
             name = topic.get("keywords")
@@ -122,7 +130,8 @@ def _validate_feeds(where, source, feeds):
         seen.add(topic)
         method = feed.get("method")
         _require(method in METHODS, at + "method must be one of %s" % ", ".join(METHODS))
-        _require(topic != ALL_NEWS or method == "feed", at + "the topic all-news only uses the method feed")
+        _require(topic not in NO_KEYWORD_TOPICS or method == "feed",
+                 at + "the topic %s only uses the method feed" % topic)
         host = _https_host(feed.get("url"))
         _require(host is not None, at + "url must be an https address")
         if source["fetchedBy"] == "build":
@@ -130,6 +139,15 @@ def _validate_feeds(where, source, feeds):
         if "matchOn" in feed:
             _require(feed["matchOn"] == "title" and method == "keywordFilter",
                      at + "matchOn is allowed only as \"title\" with the method keywordFilter")
+        for name, (low, high) in FEED_LIMITS.items():
+            if name in feed:
+                _require(source["fetchedBy"] == "build", at + "%s is allowed on build sources only" % name)
+                _require(type(feed[name]) is int and low <= feed[name] <= high,
+                         at + "%s must be a whole number from %d to %d" % (name, low, high))
+        if "dateWindowDays" in feed:
+            names = {key for key, _ in parse_qsl(urlsplit(feed["url"]).query, keep_blank_values=True)}
+            _require(not names & set(DATE_PARAMETERS),
+                     at + "dateWindowDays adds the parameters from and tom, so the url must not have them")
 
 
 def validate_sources(data):
@@ -183,16 +201,45 @@ def validate_sources(data):
     return sources
 
 
-def distinct_feed_urls(source, topics=None):
+def feed_url(feed, now=None):
+    """The address that the build requests for one feed entry (R20.3).
+
+    Without `dateWindowDays` it is the `url` as written. With it, `&from=YYYY-MM-DD&tom=YYYY-MM-DD`
+    is appended (`?` if the address has no query): `tom` is today and `from` is today minus
+    `dateWindowDays` days, both as dates in Europe/Stockholm on the aware datetime `now`, so the
+    window moves on every run. `now` is needed only for such an entry."""
+    if "dateWindowDays" not in feed:
+        return feed["url"]
+    if now is None:
+        raise ValueError("feed_url needs `now` for a feed entry with dateWindowDays")
+    today = now.astimezone(STOCKHOLM).date()
+    first = today - timedelta(days=feed["dateWindowDays"])
+    separator = "&" if "?" in feed["url"] else "?"
+    return "%s%sfrom=%s&tom=%s" % (feed["url"], separator, first.isoformat(), today.isoformat())
+
+
+def feed_max_age(feed):
+    """The age limit of the items of one feed entry (R5.2, R20.4): `maxAgeDays` or 7 days."""
+    return timedelta(days=feed["maxAgeDays"]) if "maxAgeDays" in feed else MAX_AGE
+
+
+def feed_max_items(feed):
+    """The cap per source and topic of one feed entry (R5.1, R13.6, R20.4): `maxItems` or 20."""
+    return feed["maxItems"] if "maxItems" in feed else MAX_ITEMS
+
+
+def distinct_feed_urls(source, topics=None, now=None):
     """The distinct feed addresses of `source` for `topics`, in the order of its `feeds`.
 
     Feed entries that share an address count once (R15.1): the build fetches each of
-    these addresses once. `topics` defaults to `BUILD_TOPICS`."""
+    these addresses once. The address is the final one (`feed_url`, R20.3), so `now` is
+    needed when an entry has `dateWindowDays`. `topics` defaults to `BUILD_TOPICS`."""
     topics = BUILD_TOPICS if topics is None else topics
     urls = []
     for feed in source["feeds"]:
-        if feed["topic"] in topics and feed["url"] not in urls:
-            urls.append(feed["url"])
+        url = feed_url(feed, now)
+        if feed["topic"] in topics and url not in urls:
+            urls.append(url)
     return urls
 
 
@@ -301,14 +348,17 @@ def _read_topics(value):
     return tuple(t for t in TOPIC_IDS if t in value)
 
 
-def _previous_items(previous, source, now):
+def _previous_items(previous, source, now, ages=None):
     """Valid previous items of this source as (normalised URL, `NewsItem`, set of topics), rebuilt
     with the current rules.
 
-    Items older than 7 days before `now` are dropped (R5.2), as in a fresh build. A version 1
-    item has the topic `politics` only (R19.4). The cap is applied later, per topic (R13.6)."""
+    An item is too old for a topic when it is older than the age limit of that topic before `now`
+    (7 days, R5.2, or `maxAgeDays` of the topic's feed entry, R20.4; `ages` maps a topic id to its
+    limit), as in a fresh build; it loses that topic, and an item left with none is dropped. A
+    version 1 item has the topic `politics` only (R19.4). The cap is applied later, per topic (R13.6)."""
     items = []
-    cutoff = now.astimezone(UTC) - MAX_AGE
+    ages = ages or {}
+    now_utc = now.astimezone(UTC)
     fields = set(ITEM_FIELDS_V2 if previous["version"] == 2 else ITEM_FIELDS)
     for raw in previous["items"]:
         if not isinstance(raw, dict) or set(raw) != fields or raw["sourceId"] != source["id"]:
@@ -322,7 +372,10 @@ def _previous_items(previous, source, now):
             continue
         if published is not None:
             moment = parse_time(published) if isinstance(published, str) else None
-            if moment is None or moment < cutoff:
+            if moment is None:
+                continue
+            topics = tuple(t for t in topics if moment >= now_utc - ages.get(t, MAX_AGE))
+            if not topics:
                 continue
         try:
             shown = display_time(published)
@@ -425,13 +478,14 @@ def _evaluate_feed(entries, feeds, source, keywords_by_topic, now):
 
     Returns a list of (normalised URL, `NewsItem` without topics, set of topics) in feed order. An
     entry is dropped for an empty headline (R1.4), an unusable link (R1.4, R9.1), no topic (R13.3)
-    or a time more than 7 days back (R5.2). `topics_of` takes the raw texts and cleans them itself
-    (R13.4). Raises ValueError for an unsupported method (`categoryFilter`) before anything is
+    or a time too far back (R5.2: 7 days, or `maxAgeDays` of the topic's feed entry, R20.4; an item
+    too old for one topic only loses that topic). `topics_of` takes the raw texts and cleans them
+    itself (R13.4). Raises ValueError for an unsupported method (`categoryFilter`) before anything is
     evaluated."""
     for feed in feeds:
         if feed["method"] not in ("feed", "keywordFilter"):
             raise ValueError("unsupported method %r for topic %s" % (feed["method"], feed["topic"]))
-    cutoff = now.astimezone(UTC) - MAX_AGE
+    cutoffs = {f["topic"]: now.astimezone(UTC) - feed_max_age(f) for f in feeds}
     local_clock = source.get("timeZone") == LOCAL_CLOCK_ZONE  # R16.7
     result = []
     for entry in entries:
@@ -445,8 +499,11 @@ def _evaluate_feed(entries, feeds, source, keywords_by_topic, now):
         if not topics:
             continue
         published = published_utc(entry.time_text, now, local_clock)
-        if published is not None and parse_time(published) < cutoff:
-            continue  # too old; a fresher copy of the same article from another feed can still count
+        if published is not None:
+            moment = parse_time(published)
+            topics = [t for t in topics if moment >= cutoffs[t]]
+            if not topics:
+                continue  # too old; a fresher copy of the same article from another feed can still count
         result.append((normalised, NewsItem(item_id(normalised), source["id"], source["name"], title,
                                             entry.link.strip(WHITESPACE), published, display_time(published)),
                        set(topics)))
@@ -457,7 +514,8 @@ def build_source(source, keywords_by_topic, now, fetch, robots, previous):
     """Handle one build source. Returns (status entry for `news.json`, list of `TopicItem`).
 
     Each distinct feed address of the topics in `BUILD_TOPICS` is checked against robots.txt,
-    fetched and parsed once, however many feed entries use it (R15.1), and a failing address
+    fetched and parsed once, however many feed entries use it (R15.1; the address is the final one,
+    with the dates of `dateWindowDays` for this run, R20.3), and a failing address
     does not stop the others (R15.2). Every feed entry is evaluated on the response of its
     address (R13.3); an item that comes from several addresses, or matches several topics,
     becomes one item with all its topics (R13.5). The age limit and the cap of 20 are applied per
@@ -466,10 +524,15 @@ def build_source(source, keywords_by_topic, now, fetch, robots, previous):
     (R19.4); a blocked feed keeps nothing."""
     assert_storable(source)
     ok_time = generated_at(now)
-    feeds = [f for f in source["feeds"] if f["topic"] in BUILD_TOPICS]
+    # The feed entries with their final address for this run (R20.3); the dedupe of R15.1 uses it.
+    feeds = [{**f, "url": feed_url(f, now)} for f in source["feeds"] if f["topic"] in BUILD_TOPICS]
+    for f in feeds:
+        f.pop("dateWindowDays", None)  # resolved into the url
+    ages = {f["topic"]: feed_max_age(f) for f in feeds}
+    caps = {f["topic"]: feed_max_items(f) for f in feeds}
 
     outcomes = {}
-    for url in distinct_feed_urls(source):
+    for url in distinct_feed_urls({**source, "feeds": feeds}):
         outcomes[url] = _read_feed(url, source["allowedHosts"], fetch, robots)
 
     # found: normalised URL -> [item, set of topics]; the first occurrence that is not too old (feed
@@ -507,7 +570,7 @@ def build_source(source, keywords_by_topic, now, fetch, robots, previous):
             if timedelta(0) <= now.astimezone(UTC) - moment < FALLBACK_LIMIT:  # R19.4
                 fallback_topics.add(feed["topic"])
     if fallback_topics and previous is not None:
-        for normalised, item, previous_topics in _previous_items(previous, source, now):
+        for normalised, item, previous_topics in _previous_items(previous, source, now, ages):
             topics = previous_topics & fallback_topics
             if not topics:
                 continue
@@ -516,10 +579,10 @@ def build_source(source, keywords_by_topic, now, fetch, robots, previous):
             else:
                 found[normalised] = [item, topics]
 
-    # The age limit is applied above; now the cap per topic (R13.6).
+    # The age limit is applied above; now the cap per topic (R13.6, R20.4).
     kept = {}  # item id -> topics in which the item was kept
     for topic in TOPIC_IDS:
-        for item in sort_items([entry[0] for entry in found.values() if topic in entry[1]])[:MAX_ITEMS]:
+        for item in sort_items([entry[0] for entry in found.values() if topic in entry[1]])[:caps.get(topic, MAX_ITEMS)]:
             kept.setdefault(item.id, set()).add(topic)
     ordered = sort_items([entry[0] for entry in found.values() if entry[0].id in kept])
     items = [TopicItem.of(item, [t for t in TOPIC_IDS if t in kept[item.id]]) for item in ordered]
